@@ -25,7 +25,7 @@ export function CycleGraph({ appointments, proposal }: { appointments: Appointme
         const e=proposal.edges.find(item=>item.fromId===id)!
         const consent=proposal.consents[id]
         const ring=consent==='approved'?'#147b65':consent==='declined'?'#b56b28':color
-        return <g key={id}><circle cx={x} cy={y} r="35" fill="#fff" stroke={ring} strokeWidth="2.5"/><text x={x} y={y-4} textAnchor="middle" fontSize="13" fill="#263b52" fontWeight="800">{a.studentName.split(' ')[0]}</text><text x={x} y={y+13} textAnchor="middle" fontSize="10" fill="#64788a">{e.fromSlot}</text><text x={x} y={y+49} textAnchor="middle" fontSize="11" fill={ring} fontWeight="700">{done ? e.targetSlot : consent}</text></g>
+        return <g key={id}><circle cx={x} cy={y} r="35" fill="#fff" stroke={ring} strokeWidth="2.5"/><text x={x} y={y-4} textAnchor="middle" fontSize="13" fill="#263b52" fontWeight="800">{a.studentName.startsWith('Sample student ') ? 'Student ' + a.studentName.split(' ').at(-1) : a.studentName.split(' ')[0].slice(0,11)}</text><text x={x} y={y+13} textAnchor="middle" fontSize="10" fill="#64788a">{e.fromSlot}</text><text x={x} y={y+49} textAnchor="middle" fontSize="11" fill={ring} fontWeight="700">{done ? e.targetSlot : consent}</text></g>
       })}
     </svg>
   </div>

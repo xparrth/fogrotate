@@ -1,6 +1,6 @@
 # Three-minute Winter Hacks demonstration
 
-Record the **AWS SAM Local** version, not browser simulation. The original stack runs locally; use the expanded smoke test first. Keep the final YouTube video under 3 minutes and make it public or unlisted.
+Record the **AWS SAM Local** version, not browser simulation. The original stack runs locally; use both smoke tests first. Keep the final YouTube video under 3 minutes and make it public or unlisted.
 
 | Time | Show / say |
 | --- | --- |
@@ -9,7 +9,7 @@ Record the **AWS SAM Local** version, not browser simulation. The original stack
 | 0:50–1:20 | Show that commitment is locked. Open one student's review link in a separate tab, accept the new slot and return to the office view. Refresh consent. Approve the remaining students using review links or explicitly labelled demo shortcuts. |
 | 1:20–1:45 | Commit; show 3/3 feasible, one recovered, three moves, zero additional slots. Verify saved schedule and show the receipt/read-back. |
 | 1:45–2:05 | Reset, select 10:00, report and find exchange: no match, no bookings changed. This is a safety feature, not a crash. |
-| 2:05–2:40 | Show terminal SAM request logs, DynamoDB Local container and the smoke test result. Explain the Lambda DFS, conditional writes and DynamoDB transaction. AWS SAM local is real backend execution, not the browser simulator. Cloud deployment is pending account activation. |
-| 2:40–2:55 | Recap: keep existing capacity, give students a choice, verify every move. Real university integration and student identity verification are future work. |
+| 2:05–2:40 | Open Manage appointments and load 60 samples; show 54/60 feasible and six disruptions. Point out the add/edit controls and student booking link. Show the workspace smoke test result and explain that six atomic cycles recover all six disruptions. Cloud deployment is pending account activation. |
+| 2:40–2:55 | Recap: keep existing capacity, give students a choice, verify every move. The student booking and delay-reporting portal is implemented; real university identity integration remains future work. |
 
 Do not claim a live AWS deployment or real-world measured impact. The synthetic demo proves the scheduling invariant, not university adoption.

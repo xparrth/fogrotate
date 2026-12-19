@@ -13,6 +13,7 @@ from pathlib import Path
 
 import boto3
 from botocore.exceptions import ClientError
+from pydantic import ValidationError
 
 from backend.database import (
     ConflictError,
@@ -20,7 +21,7 @@ from backend.database import (
     RecordNotFoundError,
 )
 from backend.matching_engine import recommend_exchanges
-from backend.models import Schedule
+from backend.models import MAX_SLOTS, Appointment, Schedule
 
 logger = logging.getLogger(__name__)
 DEMO_TIME = datetime(2026, 12, 20, 2, 30, tzinfo=UTC)
@@ -62,7 +63,7 @@ def parse_body(event: dict) -> dict:
     if not isinstance(body, str):
         raise DemoError(400, "INVALID_BODY", "JSON body required")
 
-    if len(body) > 16384:
+    if len(body.encode("utf-8")) > 128 * 1024:
         raise DemoError(413, "BODY_TOO_LARGE", "Request is too large")
 
     try:
@@ -71,6 +72,8 @@ def parse_body(event: dict) -> dict:
                 body, validate=True
             ).decode("utf-8")
 
+        if len(body.encode("utf-8")) > 64 * 1024:
+            raise DemoError(413, "BODY_TOO_LARGE", "Request is too large")
         data = json.loads(body)
     except (ValueError, UnicodeError):
         raise DemoError(400, "INVALID_JSON", "Invalid JSON body") from None
@@ -100,19 +103,29 @@ def proposal_view(record: dict) -> dict:
 
 
 def session_view(store: DynamoStore, schedule_id: str) -> dict:
-    schedule, revision = store.get_schedule(schedule_id)
-
+    record = store.schedule_record(schedule_id)
+    schedule = Schedule.model_validate_json(record["document"])
+    revision = int(record["revision"])
+    mode = record.get("mode", "simulation")
     proposals = recommend_exchanges(schedule)
+    if mode == "workspace":
+        now = datetime.now(UTC)
+        proposals = [
+            proposal for proposal in proposals
+            if all(datetime.fromisoformat(move.from_start) > now
+                   and datetime.fromisoformat(move.to_start) > now for move in proposal.moves)
+        ]
 
     return {
-        "mode": "simulation",
-        "simulated_time": DEMO_TIME.isoformat(),
+        "mode": mode,
+        "simulated_time": DEMO_TIME.isoformat() if mode == "simulation" else None,
         "schedule": schedule.model_dump(mode="json"),
         "revision": revision,
         "disrupted_count": sum(
             appointment.is_disrupted
             for appointment in schedule.appointments
         ),
+        "proposal_count": len(proposals),
         "recommendations": [
             asdict(proposal)
             for proposal in proposals[:20]
@@ -147,6 +160,101 @@ def create_session(store: DynamoStore, arrival_delay_minutes: int = 40) -> dict:
     }
 
 
+def create_workspace(store: DynamoStore) -> dict:
+    token = secrets.token_urlsafe(32)
+    schedule_id = session_id_from_token(token)
+    booking_secret = secrets.token_urlsafe(32)
+    store.create_schedule(
+        Schedule(schedule_id=schedule_id, appointments=[]),
+        mode="workspace",
+        booking_hash=hashlib.sha256(booking_secret.encode()).hexdigest(),
+    )
+    return {
+        "session_token": token,
+        "booking_token": f"{schedule_id}.{booking_secret}",
+        **session_view(store, schedule_id),
+    }
+
+
+def workspace_record(store: DynamoStore, schedule_id: str) -> tuple[dict, Schedule]:
+    record = store.schedule_record(schedule_id)
+    if record.get("mode") != "workspace":
+        raise DemoError(403, "WORKSPACE_REQUIRED", "Open a custom workspace first")
+    return record, Schedule.model_validate_json(record["document"])
+
+
+def capability(event: dict) -> tuple[str, str]:
+    headers = {key.lower(): value for key, value in (event.get("headers") or {}).items()}
+    match = re.fullmatch(r"Bearer ([a-f0-9]{64})\.([A-Za-z0-9_-]{43})", headers.get("authorization", ""))
+    if not match:
+        raise DemoError(401, "INVALID_LINK", "A valid access link is required")
+    return match[1], hashlib.sha256(match[2].encode()).hexdigest()
+
+
+def public_booking(store: DynamoStore, event: dict, method: str) -> tuple[int, dict]:
+    schedule_id, digest = capability(event)
+    record, schedule = workspace_record(store, schedule_id)
+    if not hmac.compare_digest(record.get("booking_hash") or "", digest):
+        raise DemoError(401, "INVALID_LINK", "Invalid booking link")
+    slots = [slot for slot in schedule.available_slots if slot.starts_at > datetime.now(UTC)]
+    if method == "GET":
+        return 200, {"available_slots": [slot.model_dump(mode="json") for slot in slots]}
+    if method != "POST":
+        raise DemoError(405, "METHOD_NOT_ALLOWED", "Unsupported method")
+    data = parse_body(event)
+    name = data.get("student_name")
+    allow = data.get("allow_exchange", False)
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or type(allow) is not bool:
+        raise DemoError(400, "INVALID_BOOKING", "Enter a name and exchange preference")
+    slot = next((slot for slot in slots if slot.slot_id == data.get("slot_id")), None)
+    if slot is None:
+        raise ConflictError("Slot is no longer available")
+    participant = secrets.token_hex(12)
+    secret = secrets.token_urlsafe(32)
+    appointment = Appointment(
+        appointment_id=secrets.token_hex(12),
+        participant_id=participant,
+        student_name=name.strip(),
+        slot=slot,
+        earliest_start=slot.starts_at,
+        latest_start=slot.starts_at,
+        allow_exchange=allow,
+    )
+    schedule.available_slots = [item for item in schedule.available_slots if item.slot_id != slot.slot_id]
+    schedule.appointments.append(appointment)
+    hashes = dict(record.get("student_hashes", {}))
+    hashes[participant] = hashlib.sha256(secret.encode()).hexdigest()
+    store.replace_schedule(schedule, record, hashes)
+    return 201, {"access_token": f"{schedule_id}.{secret}", "appointment": appointment.model_dump(mode="json")}
+
+
+def student_portal(store: DynamoStore, event: dict, method: str) -> tuple[int, dict]:
+    schedule_id, digest = capability(event)
+    record, schedule = workspace_record(store, schedule_id)
+    participant = next(
+        (key for key, value in record.get("student_hashes", {}).items()
+         if hmac.compare_digest(value, digest)), None
+    )
+    if participant is None:
+        raise DemoError(401, "INVALID_LINK", "Invalid or revoked student link")
+    appointment = next(a for a in schedule.appointments if a.participant_id == participant)
+    if method == "POST":
+        data = parse_body(event)
+        if set(data) != {"earliest_start", "latest_start", "allow_exchange"}:
+            raise DemoError(400, "INVALID_REPORT", "Provide your availability and exchange preference")
+        if type(data["allow_exchange"]) is not bool:
+            raise DemoError(400, "INVALID_REPORT", "Invalid exchange preference")
+        updated = Appointment.model_validate({**appointment.model_dump(), **data})
+        schedule.appointments = [
+            updated if a.participant_id == participant else a for a in schedule.appointments
+        ]
+        store.replace_schedule(schedule, record)
+        appointment = updated
+    elif method != "GET":
+        raise DemoError(405, "METHOD_NOT_ALLOWED", "Unsupported method")
+    return 200, {"appointment": appointment.model_dump(mode="json")}
+
+
 def student_review(store: DynamoStore, event: dict, method: str) -> tuple[int, dict]:
     headers = {key.lower(): value for key, value in (event.get("headers") or {}).items()}
     auth = headers.get("authorization", "")
@@ -155,6 +263,9 @@ def student_review(store: DynamoStore, event: dict, method: str) -> tuple[int, d
         raise DemoError(401, "INVALID_INVITE", "Valid student invite required")
     schedule_id, proposal_id, secret = match.groups()
     record = store.get_proposal(schedule_id, proposal_id)
+    schedule, revision = store.get_schedule(schedule_id)
+    if record["status"] != "committed" and int(record["schedule_revision"]) != revision:
+        raise ConflictError("Schedule changed; request a new exchange")
     digest = hashlib.sha256(secret.encode()).hexdigest()
     participant = next(
         (key for key, value in record.get("invitation_hashes", {}).items()
@@ -176,6 +287,7 @@ def student_review(store: DynamoStore, event: dict, method: str) -> tuple[int, d
     )
     return 200, {
         "participant_id": participant,
+        "student_name": next((a.student_name for a in schedule.appointments if a.participant_id == participant), None),
         "from_start": move["from_start"],
         "to_start": move["to_start"],
         "decision": record["decisions"][participant],
@@ -195,6 +307,8 @@ def handle_demo(event: dict, method: str, path: str):
 
         if method == "POST" and path == "/api/v1/demo/sessions":
             data = parse_body(event) if event.get("body") else {}
+            if data == {"workspace": True}:
+                return 201, create_workspace(store)
             delay = data.get("arrival_delay_minutes", 40)
             if type(delay) is not int or delay not in (0, 20, 40, 60):
                 raise DemoError(
@@ -206,6 +320,10 @@ def handle_demo(event: dict, method: str, path: str):
 
         if path == "/api/v1/demo/review":
             return student_review(store, event, method)
+        if path == "/api/v1/demo/booking":
+            return public_booking(store, event, method)
+        if path == "/api/v1/demo/student":
+            return student_portal(store, event, method)
 
         schedule_id = authenticated_session(event)
 
@@ -222,6 +340,41 @@ def handle_demo(event: dict, method: str, path: str):
             record = store.get_proposal(schedule_id, proposal_id)
 
             return 200, proposal_view(record)
+
+        if method == "POST" and path == "/api/v1/demo/schedule":
+            data = parse_body(event)
+            record, _ = workspace_record(store, schedule_id)
+            if type(data.get("revision")) is not int or data["revision"] != int(record["revision"]):
+                raise ConflictError("Schedule changed; refresh before editing")
+            if set(data) != {"revision", "appointments", "available_slots"}:
+                raise DemoError(400, "INVALID_SCHEDULE", "Provide appointments and available slots")
+            if not isinstance(data["appointments"], list) or not isinstance(data["available_slots"], list):
+                raise DemoError(400, "INVALID_SCHEDULE", "Expected appointment and slot lists")
+            if len(data["appointments"]) + len(data["available_slots"]) > MAX_SLOTS:
+                raise DemoError(422, "SCHEDULE_TOO_LARGE", f"Maximum {MAX_SLOTS} total slots")
+            schedule = Schedule.model_validate({
+                "schedule_id": schedule_id,
+                "appointments": data["appointments"],
+                "available_slots": data["available_slots"],
+            })
+            if any(not a.student_name or not a.student_name.strip() for a in schedule.appointments):
+                raise DemoError(400, "INVALID_SCHEDULE", "Every booking needs a student name")
+            store.replace_schedule(schedule, record)
+            return 200, session_view(store, schedule_id)
+
+        if method == "POST" and path == "/api/v1/demo/student-link":
+            data = parse_body(event)
+            record, schedule = workspace_record(store, schedule_id)
+            if type(data.get("revision")) is not int or data["revision"] != int(record["revision"]):
+                raise ConflictError("Schedule changed; refresh before creating a student link")
+            participant = data.get("participant_id")
+            if not isinstance(participant, str) or not any(a.participant_id == participant for a in schedule.appointments):
+                raise DemoError(404, "NOT_FOUND", "Student not found")
+            secret = secrets.token_urlsafe(32)
+            hashes = dict(record.get("student_hashes", {}))
+            hashes[participant] = hashlib.sha256(secret.encode()).hexdigest()
+            store.replace_schedule(schedule, record, hashes)
+            return 200, {"access_token": f"{schedule_id}.{secret}", **session_view(store, schedule_id)}
 
         if method == "POST":
             data = parse_body(event)
@@ -274,7 +427,7 @@ def handle_demo(event: dict, method: str, path: str):
                 store.commit_exchange(
                     schedule_id,
                     proposal_id,
-                    now=DEMO_TIME,
+                    now=DEMO_TIME if store.schedule_record(schedule_id).get("mode", "simulation") == "simulation" else None,
                 )
 
                 record = store.get_proposal(
@@ -311,6 +464,10 @@ def handle_demo(event: dict, method: str, path: str):
                 "message": str(exc),
             }
         }
+
+    except ValidationError as exc:
+        issue = exc.errors(include_input=False, include_context=False)[0]
+        return 422, {"error": {"code": "VALIDATION_ERROR", "message": issue["msg"]}}
 
     except ValueError:
         return 400, {

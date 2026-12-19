@@ -123,7 +123,7 @@ def test_base64_encoded_request():
 
 def test_schedule_size_limit():
     data = json.loads(load_fixture())
-    data["appointments"] *= 11
+    data["appointments"] *= 21
 
     event = make_event(
         "POST",

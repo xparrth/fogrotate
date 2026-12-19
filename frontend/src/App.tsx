@@ -10,6 +10,8 @@ import {
 } from './engine'
 import { INITIAL_APPOINTMENTS } from './types'
 import { StudentReview } from './components/StudentReview'
+import { StudentPortal } from './components/StudentPortal'
+import { Workspace } from './components/Workspace'
 import type { Appointment, ExchangeProposal, WeatherInfo } from './types'
 
 const delays = [
@@ -28,7 +30,12 @@ const slotKey = (items: Appointment[]) => items.map(a => `${a.id}:${a.slotTime}`
 export default function App() {
   const params = new URLSearchParams(window.location.hash.slice(1))
   const invitation = params.get('review')
-  return invitation ? <StudentReview invite={invitation} baseUrl={params.get('api') || initialUrl}/> : <Dashboard/>
+  const booking = params.get('booking')
+  const student = params.get('student')
+  if (invitation) return <StudentReview invite={invitation} baseUrl={params.get('api') || initialUrl}/>
+  if (booking || student) return <StudentPortal base={params.get('api') || initialUrl} bookingToken={booking ?? undefined} studentToken={student ?? undefined}/>
+  if (new URLSearchParams(window.location.search).has('workspace')) return <Workspace base={initialUrl || '/'}/>
+  return <Dashboard/>
 }
 
 function Dashboard() {
@@ -225,7 +232,7 @@ function Dashboard() {
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand"><div className="brand-icon"><CloudFog size={25} strokeWidth={2}/></div><div><strong>FogRotate</strong><span>Campus scheduling</span></div></div>
-          <div className="header-actions">
+          <div className="header-actions"><a className="button primary" href="?workspace=1">Manage appointments</a>
             <button className="runtime" onClick={() => setSettings(!settings)} aria-expanded={settings} disabled={!!busy}><Database size={15}/><span>{awsMode ? apiUrl.trim() === '/' ? 'AWS SAM Local' : 'AWS API' : 'Browser simulator'}</span><ChevronDown size={14}/></button>
             <button className="button ghost" onClick={clear} disabled={!!busy}><RotateCcw size={16}/> Reset demo</button>
           </div>

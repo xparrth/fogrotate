@@ -2,7 +2,8 @@
 
 ```mermaid
 flowchart LR
-    UI[React dashboard] --> API[API Gateway HTTP API / SAM Local]
+    S[Student booking / availability / consent] --> API
+    UI[React office dashboard] --> API[API Gateway HTTP API / SAM Local]
     API --> L[Python Lambda]
     L --> G[Directed graph / DFS]
     L --> D[(DynamoDB / DynamoDB Local)]
@@ -15,5 +16,11 @@ flowchart LR
 4. The selected proposal stores decisions and hashes of unique participant invite secrets in DynamoDB. The administrator session token is separate; a student link can retrieve and decide only its assigned move.
 5. The final exchange uses a DynamoDB transaction with revision and state checks. Stale, rejected or partially approved proposals cannot commit.
 6. The returned schedule is displayed by the frontend. An independent read-back verifies proposal status, schedule revision, consent, feasibility and uniqueness. No appointments are added; all slot IDs remain unique.
+
+## Dynamic workspace
+
+The administrator creates a workspace record with a revision, booked appointments and open slots. The office can replace the validated inventory at the expected revision. A booking capability can read only future open slots and make a conditional claim; a personal appointment capability can read and update only its participant's availability. Capability secrets are hashed in DynamoDB. Cancellation revokes the corresponding private link. Any schedule edit invalidates earlier uncommitted proposals. The existing graph and consent/commit engine then operates on the new schedule without a separate database or server. Unlike quick-demo sessions, workspace time checks use the actual current time.
+
+The workspace allows a combined maximum of 60 open and booked slots. It uses the same session-scoped database model, not a production multi-tenant identity or registration system.
 
 Local mode uses AWS SAM to execute the same Lambda code with DynamoDB Local. Cloud mode uses the original SAM template and its AWS resources. The weather indicator is contextual; the demo schedule uses a fixed simulated disruption.

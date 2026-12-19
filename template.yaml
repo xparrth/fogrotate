@@ -167,6 +167,54 @@ Resources:
             Method: POST
             PayloadFormatVersion: '2.0'
 
+        SaveSchedule:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/schedule
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+        CreateStudentLink:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/student-link
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+        ReadOpenSlots:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/booking
+            Method: GET
+            PayloadFormatVersion: '2.0'
+
+        BookSlot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/booking
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+        ReadStudentBooking:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/student
+            Method: GET
+            PayloadFormatVersion: '2.0'
+
+        UpdateStudentAvailability:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/student
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
         CommitExchange:
           Type: HttpApi
           Properties:

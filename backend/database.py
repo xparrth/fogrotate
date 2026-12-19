@@ -6,7 +6,7 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 from backend.matching_engine import recommend_exchanges
-from backend.models import Schedule
+from backend.models import MAX_SLOTS, Schedule
 
 
 class ConflictError(Exception):
@@ -90,10 +90,12 @@ class DynamoStore:
 
             raise
 
-    def create_schedule(self, schedule: Schedule) -> None:
+    def create_schedule(
+        self, schedule: Schedule, mode: str = "simulation", booking_hash: str | None = None
+    ) -> None:
         document = schedule.model_dump_json()
 
-        if len(schedule.appointments) > 30:
+        if len(schedule.appointments) + len(schedule.available_slots) > MAX_SLOTS:
             raise ValueError("Schedule exceeds appointment limit")
 
         if len(document.encode("utf-8")) > 64 * 1024:
@@ -103,12 +105,49 @@ class DynamoStore:
             **self.key(schedule.schedule_id, "META"),
             "revision": 0,
             "document": document,
+            "mode": mode,
+            "booking_hash": booking_hash,
+            "student_hashes": {},
             "expires_at": expiry_timestamp(),
         }
 
         self.conditional_put(
             item,
             ConditionExpression="attribute_not_exists(pk)",
+        )
+
+    def schedule_record(self, schedule_id: str) -> dict:
+        return self.read(self.key(schedule_id, "META"))
+
+    def replace_schedule(
+        self, schedule: Schedule, record: dict, student_hashes: dict | None = None
+    ) -> None:
+        """Replace one workspace snapshot with compare-and-swap semantics."""
+        if record.get("mode") != "workspace":
+            raise ConflictError("Only custom workspaces can be edited")
+        revision = int(record["revision"])
+        schedule = Schedule.model_validate(schedule.model_dump())
+        # Every new revision invalidates earlier recommendations, even if a
+        # particular cycle's appointments were unchanged by the edit.
+        for appointment in schedule.appointments:
+            appointment.version = revision + 1
+        document = schedule.model_dump_json()
+        if len(document.encode("utf-8")) > 64 * 1024:
+            raise ValueError("Schedule exceeds size limit")
+        live = {a.participant_id for a in schedule.appointments}
+        hashes = student_hashes if student_hashes is not None else record.get("student_hashes", {})
+        updated = {
+            **record,
+            "revision": revision + 1,
+            "document": document,
+            "student_hashes": {key: value for key, value in hashes.items() if key in live},
+            "expires_at": expiry_timestamp(),
+        }
+        self.conditional_put(
+            updated,
+            ConditionExpression="#rev = :expected",
+            ExpressionAttributeNames={"#rev": "revision"},
+            ExpressionAttributeValues=encode({":expected": revision}),
         )
 
     def get_schedule(self, schedule_id: str) -> tuple[Schedule, int]:
@@ -187,6 +226,10 @@ class DynamoStore:
 
         item = self.get_proposal(schedule_id, proposal_id)
         revision = int(item["revision"])
+        if item["status"] != "committed":
+            schedule_revision = int(self.schedule_record(schedule_id)["revision"])
+            if schedule_revision != int(item["schedule_revision"]):
+                raise ConflictError("Schedule changed; generate a new proposal")
 
         if participant_id not in item["decisions"]:
             raise ValueError("Participant is not part of this proposal")
@@ -280,8 +323,15 @@ class DynamoStore:
 
         updated = Schedule.model_validate(updated.model_dump())
 
+        current_record = self.schedule_record(schedule_id)
+        if int(current_record["revision"]) != revision:
+            raise ConflictError("Schedule has changed")
+        # Preserve workspace slot inventory and access-token hashes.
+        if current_record.get("mode") == "workspace":
+            for appointment in updated.appointments:
+                appointment.version = revision + 1
         updated_schedule = {
-            **self.key(schedule_id, "META"),
+            **current_record,
             "revision": revision + 1,
             "document": updated.model_dump_json(),
             "expires_at": expiry_timestamp(),

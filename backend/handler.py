@@ -7,10 +7,10 @@ from pydantic import ValidationError
 
 from backend.demo_api import handle_demo
 from backend.matching_engine import recommend_exchanges
-from backend.models import Schedule
+from backend.models import MAX_SLOTS, Schedule
 
 MAX_BODY_BYTES = 64 * 1024
-MAX_APPOINTMENTS = 30
+MAX_APPOINTMENTS = MAX_SLOTS
 MAX_PROPOSALS = 20
 
 

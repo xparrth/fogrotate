@@ -450,7 +450,7 @@ export async function getStudentReview(
   if (!res.ok) throw new Error(await readError(res, 'Student invitation unavailable'))
   const data = await res.json()
   return {
-    studentName: DEMO_PROFILES[data.participant_id]?.name ?? data.participant_id,
+    studentName: data.student_name ?? DEMO_PROFILES[data.participant_id]?.name ?? data.participant_id,
     fromSlot: formatSlotTime(data.from_start),
     targetSlot: formatSlotTime(data.to_start),
     decision: data.decision,

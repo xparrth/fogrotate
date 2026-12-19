@@ -49,6 +49,18 @@ Report the student's expected arrival, rather than choosing a prewritten recover
 
 Each student can open a separate review link, accept or keep their slot, and return their decision to DynamoDB. The administrator refreshes consent and commits only when everybody agrees. After commitment, **Verify saved schedule** independently reads both stored records and checks the revision, committed state, unanimous approval, feasibility and unique slots. A JSON recovery receipt can be downloaded.
 
+## Office workspace and student portal
+
+For a custom schedule, open **Manage appointments** from the dashboard and create an office workspace.
+
+- **Office:** create, edit and cancel appointments; publish available slots; assign a student to an open slot; search the schedule and refresh the shared database.
+- **Student:** open the office's booking link, reserve a free slot, and keep the private appointment link. Students can report their arrival window and opt out of exchanges without changing their booking.
+- **Recovery:** find safe exchanges using the actual saved schedule; send separate consent links, commit an approved cycle and verify the saved schedule. Recalculate before proceeding to the next disruption.
+
+Choose sample size **60** and click **Load sample schedule** to demonstrate six separate three-person recovery cycles across six desks, with 54 initially feasible appointments. The integration test recovers all six disruptions and preserves all 60 slots, with no duplicates or extra capacity. Smaller samples are also available. Each workspace allows up to 60 booked and available slots combined.
+
+The three-person quick demo remains available independently.
+
 ## What we built
 
 - **Weather-aware dashboard:** Delhi NCR visibility and temperature from [Open-Meteo](https://open-meteo.com/), a labelled fog simulation, availability windows, recovery metrics and an event log.
@@ -56,7 +68,7 @@ Each student can open a separate review link, accept or keep their slot, and ret
 - **Ranked recommendations:** prioritise the number of disrupted appointments recovered, then fewer moves, then smaller total time shifts. Cycles that recover nobody are discarded.
 - **Consent before commitment:** participant-scoped, expiring bearer invitations provide a separate student review screen. Only the assigned move is returned and only that participant can decide with the invitation. Secrets are stored as hashes. A rejection or incomplete approval blocks the exchange.
 - **Atomic exchange:** the backend recomputes feasibility, checks appointment times, validates unique slots and non-overlapping resource bookings and uses DynamoDB conditional transactions to update the schedule and proposal together. Concurrent or stale changes cannot overwrite a newer revision.
-- **Isolated demo sessions:** bearer tokens separate sessions; expiring records and a fixed synthetic fixture make demonstrations repeatable. The separate recommendation API also accepts custom schedules (up to 30 appointments).
+- **Isolated demo sessions:** bearer tokens separate sessions; expiring records and a fixed synthetic fixture make demonstrations repeatable. The office workspace and recommendation API accept custom schedules (up to 60 slots). Workspace records include bookings, open slots and hashed access capabilities.
 
 ## How it runs on AWS
 
@@ -117,16 +129,18 @@ The script packages the Lambda, starts DynamoDB Local and creates the table; SAM
 
 ## Verification
 
-**48 backend tests passed**, covering schedule validation, matching, proposal/consent state, stale revisions and transaction behaviour. Frontend production build and lint also passed.
+**52 backend tests passed**, covering schedule validation, matching, proposal/consent state, stale revisions and transaction behaviour. Frontend production build and lint also passed.
 
 The original three-way end-to-end smoke test passed on AWS SAM Local and DynamoDB Local. The expanded smoke test below exercises the upgraded workflow; it also passed against the Lambda handler served over HTTP with Moto-backed DynamoDB. Run it against SAM Local on your machine:
 
 ```bash
 python3 scripts/smoke_local.py
+python3 scripts/smoke_workspace.py
 ```
 
 ```text
 PASS: 2/3-way recovery, scoped consent, blocked premature/rejected commit, no solution, read-back, unique slots
+PASS: self-booking, duplicate claim blocked, student delay, 60 appointments, 6 atomic cycles, zero disruptions, no lost or duplicate slots
 ```
 
 Run the automated suite:
@@ -143,7 +157,7 @@ python -m ruff check backend tests scripts
 | Path | Purpose |
 | --- | --- |
 | [backend/](backend/) | Python Lambda, models, graph engine and DynamoDB persistence |
-| [frontend/](frontend/) | React dashboard, cycle visualizer and consent workflow |
+| [frontend/](frontend/) | React office dashboard, student booking portal, cycle visualizer and consent workflow |
 | [fixtures/](fixtures/) | Reproducible winter disruption scenario |
 | [tests/](tests/) | Automated tests, including Moto-backed DynamoDB tests |
 | [scripts/](scripts/) | Lambda packaging, local runtime and smoke test |
@@ -162,7 +176,7 @@ sam deploy --guided
 
 Set the frontend backend URL to the stack's `ApiUrl`. The template uses cloud DynamoDB by default; cloud usage may incur charges.
 
-This is a hackathon prototype, not a live university booking integration. The backend demo intentionally uses three synthetic participants and a simulated disruption; the live weather feed provides context rather than predicting individual travel delays. Student review links are participant-scoped capabilities, not real student identity verification or notifications; administrator demo shortcuts are provided. Anyone with a student link can use that specific capability until expiry. No real students or production records are used. The browser-only mode is available separately and does not use AWS.
+This is a hackathon prototype, not a live university booking integration. The quick demo intentionally uses three synthetic participants and a simulated disruption; the office workspace supports user-entered synthetic bookings, open-slot inventory and reported availability. the live weather feed provides context rather than predicting individual travel delays. Booking, appointment and review links are scoped capabilities, not real identity verification or notifications; administrator demo shortcuts are provided. Anyone with a student link can use that specific capability until expiry. No real students or production records are used. The browser-only mode is available separately and does not use AWS.
 
 
 ## Submission notes

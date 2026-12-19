@@ -9,6 +9,8 @@ from pydantic import (
     model_validator,
 )
 
+MAX_SLOTS = 60
+
 
 class Slot(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -25,6 +27,7 @@ class Appointment(BaseModel):
 
     appointment_id: str
     participant_id: str
+    student_name: str | None = Field(default=None, min_length=1, max_length=80)
     slot: Slot
 
     earliest_start: AwareDatetime
@@ -59,11 +62,15 @@ class Schedule(BaseModel):
 
     schedule_id: str
     appointments: list[Appointment]
+    available_slots: list[Slot] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_unique_bookings(self) -> Self:
         appointments = [a.appointment_id for a in self.appointments]
-        slots = [a.slot.slot_id for a in self.appointments]
+        all_slots = [a.slot for a in self.appointments] + self.available_slots
+        slots = [slot.slot_id for slot in all_slots]
+        if len(slots) > MAX_SLOTS:
+            raise ValueError(f"Maximum {MAX_SLOTS} total slots allowed")
         participants = [a.participant_id for a in self.appointments]
 
         if len(appointments) != len(set(appointments)):
@@ -78,8 +85,7 @@ class Schedule(BaseModel):
         # A unique slot ID alone does not prevent two appointments from
         # occupying the same physical desk at overlapping times.
         last_end_by_resource = {}
-        for appointment in sorted(self.appointments, key=lambda a: a.slot.starts_at):
-            slot = appointment.slot
+        for slot in sorted(all_slots, key=lambda item: item.starts_at):
             last_end = last_end_by_resource.get(slot.resource_id)
             if last_end is not None and slot.starts_at < last_end:
                 raise ValueError("Overlapping bookings for the same resource")
