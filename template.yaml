@@ -81,6 +81,7 @@ Resources:
       Environment:
         Variables:
           FOGROTATE_TABLE: !Ref FogRotateTable
+          FOGROTATE_DYNAMODB_ENDPOINT: ""
 
       Policies:
         - Version: '2012-10-17'

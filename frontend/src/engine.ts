@@ -157,7 +157,7 @@ export function applyAtomicExchange(
   return appointments.map((a) => {
     const nextSlot = nextSlotById.get(a.id)
     if (!nextSlot) return a
-    return { ...a, slotTime: nextSlot, status: 'recovered', delayReason: undefined }
+    return { ...a, slotTime: nextSlot, status: a.status === 'delayed' ? 'recovered' : 'rescheduled', delayReason: undefined }
   })
 }
 
@@ -198,8 +198,9 @@ export async function fetchLiveVisibility(): Promise<WeatherInfo> {
   }
 }
 
-function mapSchedule(rawList: RawAppointment[], recoveredIds: string[] = []) {
+function mapSchedule(rawList: RawAppointment[], recoveredIds: string[] = [], movedIds: string[] = []) {
   const recoveredSet = new Set(recoveredIds)
+  const movedSet = new Set(movedIds)
   const participantByAppt: Record<string, string> = {}
 
   const appointments: Appointment[] = rawList.map((a) => {
@@ -221,7 +222,9 @@ function mapSchedule(rawList: RawAppointment[], recoveredIds: string[] = []) {
       ? 'recovered'
       : isDelayed
         ? 'delayed'
-        : 'scheduled'
+        : movedSet.has(a.appointment_id)
+          ? 'rescheduled'
+          : 'scheduled'
 
     return {
       id: a.appointment_id,
@@ -375,12 +378,12 @@ export async function commitAwsExchange(
   if (!res.ok) throw new Error(await readError(res, 'Atomic commit failed'))
 
   const data = await res.json()
-  const { appointments } = mapSchedule(data.schedule.appointments, recoveredIds)
   const proposal = mapRemoteProposal(
     data.exchange.proposal,
     data.exchange.decisions,
     'committed'
   )
+  const { appointments } = mapSchedule(data.schedule.appointments, recoveredIds, proposal.cycleIds)
 
   return { appointments, proposal }
 }

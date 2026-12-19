@@ -161,3 +161,16 @@ def test_rejected_proposal(demo_environment):
     )
 
     assert status == 409
+
+
+def test_local_endpoint_passed_to_dynamodb(monkeypatch, demo_environment):
+    from unittest.mock import patch
+
+    monkeypatch.setenv("FOGROTATE_DYNAMODB_ENDPOINT", "http://dynamodb:8000")
+    client = boto3.client("dynamodb")
+    with patch("backend.demo_api.boto3.client", return_value=client) as factory:
+        session = start_session()
+        assert session["disrupted_count"] == 1
+        factory.assert_called_once_with(
+            "dynamodb", endpoint_url="http://dynamodb:8000"
+        )

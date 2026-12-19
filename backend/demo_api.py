@@ -144,7 +144,10 @@ def create_session(store: DynamoStore) -> dict:
 def handle_demo(event: dict, method: str, path: str):
     try:
         store = DynamoStore(
-            boto3.client("dynamodb"),
+            boto3.client(
+                "dynamodb",
+                endpoint_url=os.getenv("FOGROTATE_DYNAMODB_ENDPOINT") or None,
+            ),
             os.environ["FOGROTATE_TABLE"],
         )
 

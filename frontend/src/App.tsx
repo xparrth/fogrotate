@@ -31,11 +31,19 @@ import type {
   WeatherInfo,
 } from './types'
 
+const initialApiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
+
+function initialAppointmentsForMode(url: string): Appointment[] {
+  return url.trim() ? INITIAL_APPOINTMENTS.slice(0, 3) : INITIAL_APPOINTMENTS
+}
+
 export default function App() {
-  const [appointments, setAppointments] = useState<Appointment[]>(INITIAL_APPOINTMENTS)
+  const [appointments, setAppointments] = useState<Appointment[]>(() =>
+    initialAppointmentsForMode(initialApiBaseUrl)
+  )
   const [proposal, setProposal] = useState<ExchangeProposal | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [apiBaseUrl, setApiBaseUrl] = useState('')
+  const [apiBaseUrl, setApiBaseUrl] = useState(initialApiBaseUrl)
   const [awsToken, setAwsToken] = useState<string | null>(null)
   const [participantMap, setParticipantMap] = useState<Record<string, string>>({})
   const [showApiConfig, setShowApiConfig] = useState(false)
@@ -49,7 +57,7 @@ export default function App() {
     updatedAt: 'Live',
     source: 'simulated',
   })
-  const [logs, setLogs] = useState<TransactionLog[]>([
+  const [logs, setLogs] = useState<TransactionLog[]>(() => [
     {
       id: 'log-init',
       timestamp: new Date().toLocaleTimeString([], {
@@ -80,15 +88,18 @@ export default function App() {
   }
 
   useEffect(() => {
+    let active = true
     fetchLiveVisibility()
       .then((info) => {
-        setWeather(info)
+        if (!active) return
+        setWeather((current) => current.visibilityMeters === 180 && current.source === 'simulated' ? current : info)
         addLog(
           'WEATHER',
-          `Open-Meteo visibility: ${info.visibilityMeters}m (${info.fogSeverity.toUpperCase()}).`
+          `${info.source === 'open-meteo' ? 'Open-Meteo' : 'Fallback'} visibility: ${info.visibilityMeters}m (${info.fogSeverity.toUpperCase()}).`
         )
       })
       .catch(() => {})
+    return () => { active = false }
   }, [])
 
   const stats = useMemo(() => {
@@ -122,8 +133,8 @@ export default function App() {
       updatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       source: 'simulated',
     })
-    setAppointments((prev) =>
-      prev.map((apt) =>
+    setAppointments(
+      initialAppointmentsForMode(apiBaseUrl).map((apt) =>
         apt.id === 'apt-1'
           ? {
               ...apt,
@@ -163,6 +174,9 @@ export default function App() {
   const runRecovery = async () => {
     setBusy(true)
     setErrorMsg(null)
+    setProposal(null)
+    setAwsToken(null)
+    setParticipantMap({})
     try {
       const url = apiBaseUrl.trim()
       if (url) {
@@ -306,7 +320,10 @@ export default function App() {
     try {
       const url = apiBaseUrl.trim()
       if (url && awsToken) {
-        const result = await commitAwsExchange(url, awsToken, proposal.id, proposal.cycleIds)
+        const recoveredIds = appointments
+          .filter((a) => a.status === 'delayed' && proposal.cycleIds.includes(a.id))
+          .map((a) => a.id)
+        const result = await commitAwsExchange(url, awsToken, proposal.id, recoveredIds)
         setAppointments(result.appointments)
         setProposal(result.proposal)
         addLog(
@@ -332,8 +349,8 @@ export default function App() {
     }
   }
 
-  const resetAll = () => {
-    setAppointments(INITIAL_APPOINTMENTS)
+  const resetForMode = (url: string) => {
+    setAppointments(initialAppointmentsForMode(url))
     setProposal(null)
     setEditingId(null)
     setAwsToken(null)
@@ -341,6 +358,8 @@ export default function App() {
     setErrorMsg(null)
     addLog('WEATHER', 'Schedule reset to initial fully booked morning state.')
   }
+
+  const resetAll = () => resetForMode(apiBaseUrl)
 
   const severityStyles =
     weather.fogSeverity === 'dense'
@@ -372,7 +391,7 @@ export default function App() {
               <CloudFog className="w-3.5 h-3.5" />
               <span>
                 {weather.city}: {weather.visibilityMeters}m • {weather.temperatureC}°C (
-                {weather.fogSeverity.toUpperCase()})
+                {weather.fogSeverity.toUpperCase()}){weather.source === 'simulated' ? ' · Simulated' : ''}
               </span>
             </div>
 
@@ -381,11 +400,12 @@ export default function App() {
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs text-slate-300 transition"
             >
               <Database className="w-3.5 h-3.5 text-sky-400" />
-              {apiBaseUrl.trim() ? 'AWS API Connected' : 'Local Engine'}
+              {apiBaseUrl.trim() === '/' ? 'SAM Local API' : apiBaseUrl.trim() ? 'AWS API configured' : 'Browser Simulator'}
             </button>
 
             <button
               onClick={resetAll}
+              disabled={busy}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs text-slate-300 transition"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -398,17 +418,21 @@ export default function App() {
           <div className="border-t border-slate-800 bg-slate-900/90 px-4 sm:px-6 py-3">
             <div className="max-w-7xl mx-auto flex flex-wrap items-center gap-3">
               <label className="text-xs text-slate-300 font-medium">
-                AWS API Gateway URL:
+                Backend URL:
               </label>
               <input
-                type="url"
+                type="text"
                 value={apiBaseUrl}
-                onChange={(e) => setApiBaseUrl(e.target.value)}
+                disabled={busy}
+                onChange={(e) => {
+                  resetForMode(e.target.value)
+                  setApiBaseUrl(e.target.value)
+                }}
                 placeholder="https://xxxx.execute-api.ap-south-1.amazonaws.com"
                 className="flex-1 min-w-[260px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
               />
               <span className="text-xs text-slate-400">
-                Leave empty to use built-in DFS simulator
+                Use / for SAM Local, a deployed API URL for cloud, or blank for browser simulation.
               </span>
             </div>
           </div>
@@ -434,15 +458,16 @@ export default function App() {
           </div>
 
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <p className="text-xs text-slate-400">Slots Recovered</p>
+            <p className="text-xs text-slate-400">Appointments Recovered</p>
             <p className="text-2xl font-bold text-sky-400 mt-1">{stats.recovered}</p>
-            <p className="text-xs text-slate-500 mt-1">Via atomic cycle exchanges</p>
+            <p className="text-xs text-slate-500 mt-1">{proposal?.status === 'committed' ? `${proposal.cycleIds.length} appointments exchanged` : 'Via atomic cycle exchanges'}</p>
           </div>
 
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between">
             <p className="text-xs text-slate-400">Quick Demo Action</p>
             <button
               onClick={triggerFogDemo}
+              disabled={busy}
               className="mt-2 w-full flex items-center justify-center gap-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold py-2 px-3 transition"
             >
               <AlertTriangle className="w-3.5 h-3.5" />
@@ -466,7 +491,7 @@ export default function App() {
                   Morning Appointment Schedule
                 </h2>
                 <p className="text-xs text-slate-400">
-                  University Admin Office • All {appointments.length} slots booked • Click Check-in to adjust availability
+                  University Admin Office • All {appointments.length} slots booked • {apiBaseUrl.trim() ? 'Server-side demo fixture' : 'Click Check-in to adjust availability'}
                 </p>
               </div>
               <button
@@ -492,7 +517,9 @@ export default function App() {
                     ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                     : apt.status === 'recovered'
                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                      : apt.status === 'rescheduled'
+                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                        : 'bg-slate-800 text-slate-300 border-slate-700'
 
                 return (
                   <div
@@ -527,7 +554,7 @@ export default function App() {
                         >
                           {apt.status}
                         </span>
-                        {!awsToken && (
+                        {!apiBaseUrl.trim() && (
                           <button
                             onClick={() => setEditingId(isEditing ? null : apt.id)}
                             className="text-xs text-sky-400 hover:text-sky-300 px-2 py-1 rounded-md hover:bg-slate-800 transition"
@@ -557,7 +584,7 @@ export default function App() {
                       ))}
                     </div>
 
-                    {isEditing && !awsToken && (
+                    {isEditing && !apiBaseUrl.trim() && (
                       <div className="mt-3 pt-3 border-t border-slate-800">
                         <p className="text-xs text-slate-400 mb-2">
                           Select slots {apt.studentName.split(' ')[0]} can realistically reach
@@ -607,7 +634,7 @@ export default function App() {
                   <div>
                     <h3 className="text-sm font-semibold text-white">Multi-Party Consent</h3>
                     <p className="text-xs text-slate-400">
-                      Every participant must approve before DynamoDB commits the swap
+                      {apiBaseUrl.trim() ? 'Every participant must approve before DynamoDB commits the swap' : 'Every participant must approve before the simulated swap'}
                     </p>
                   </div>
                   {proposal.status === 'pending' && (

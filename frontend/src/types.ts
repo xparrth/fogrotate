@@ -1,4 +1,4 @@
-export type SlotStatus = 'scheduled' | 'delayed' | 'recovered'
+export type SlotStatus = 'scheduled' | 'delayed' | 'recovered' | 'rescheduled'
 
 export type ConsentState = 'pending' | 'approved' | 'declined'
 

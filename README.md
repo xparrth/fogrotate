@@ -1,1 +1,153 @@
 # FogRotate
+
+**Recover disrupted appointments without adding slots.**
+
+Built for [Winter Hacks 2026](https://www.wemakedevs.org/aws/winter) — Bharat Builds Tour, WeMakeDevs × AWS Builder Center.
+
+## The problem
+
+It's a foggy winter morning. Aarav has a 9:00 AM university document-verification appointment, but his delayed train means he cannot reach the office until 9:40 AM. Every slot is already booked. Cancelling his appointment wastes a slot; a direct swap does not work because the student at 9:40 AM cannot attend at 9:00 AM.
+
+FogRotate treats this as a coordination problem. Instead of opening more slots, it finds a **cycle of mutually feasible exchanges**, collects everyone's consent, and commits the entire rotation as one transaction.
+
+## See it in action
+
+The reproducible demo simulates dense fog (180 m visibility) and a fully booked, three-person schedule:
+
+| Student | Original slot | Can attend | After recovery |
+| --- | --- | --- | --- |
+| Aarav | 9:00 AM | 9:40 AM | 9:40 AM |
+| Diya | 9:20 AM | 9:00 or 9:20 AM | 9:00 AM |
+| Kabir | 9:40 AM | 9:20 or 9:40 AM | 9:20 AM |
+
+```mermaid
+flowchart LR
+    A["Aarav · 09:00"] -->|takes 09:40| C["Kabir · 09:40"]
+    C -->|takes 09:20| B["Diya · 09:20"]
+    B -->|takes 09:00| A
+```
+
+| Measured in the demo | Before | After |
+| --- | ---: | ---: |
+| Feasible appointments | 2/3 | **3/3** |
+| Disrupted appointments | 1 | **0** |
+| Total booked slots | 3 | 3 |
+| New slots created | 0 | **0** |
+| Duplicate bookings | 0 | **0** |
+
+One disrupted appointment recovered through three voluntary moves. No additional capacity required.
+
+## What we built
+
+- **Weather-aware dashboard:** Delhi NCR visibility and temperature from [Open-Meteo](https://open-meteo.com/), a labelled fog simulation, availability windows, recovery metrics and an event log.
+- **Directed graph + DFS matching:** an edge A → B means A can attend B's current slot. The Python engine checks availability, service, resource, duration and exchange eligibility; it finds two- and three-person cycles without rotational duplicates.
+- **Ranked recommendations:** prioritise the number of disrupted appointments recovered, then fewer moves, then smaller total time shifts. Cycles that recover nobody are discarded.
+- **Consent before commitment:** each participant's decision is recorded in DynamoDB. A rejection or incomplete approval blocks the exchange.
+- **Atomic exchange:** the backend recomputes feasibility, checks appointment times, validates unique slots and uses DynamoDB conditional transactions to update the schedule and proposal together. Concurrent or stale changes cannot overwrite a newer revision.
+- **Isolated demo sessions:** bearer tokens separate sessions; expiring records and a fixed synthetic fixture make demonstrations repeatable. The separate recommendation API also accepts custom schedules (up to 30 appointments).
+
+## How it runs on AWS
+
+```mermaid
+flowchart LR
+    W["Open-Meteo"] --> UI["React + TypeScript dashboard"]
+    UI --> API["API Gateway HTTP API"]
+    API --> L["AWS Lambda · Python 3.12"]
+    L --> G["Graph / DFS engine"]
+    L --> D[("Amazon DynamoDB")]
+    L -.-> CW["CloudWatch Logs"]
+    API -.-> CW
+```
+
+| AWS component | Purpose |
+| --- | --- |
+| Amazon API Gateway | HTTP endpoints for matching, sessions, proposals, decisions and commits |
+| AWS Lambda | Schedule validation, deterministic graph search and consent/commit logic |
+| Amazon DynamoDB | Composite-key session and proposal records, conditional writes, atomic transactions and TTL configuration |
+| AWS SAM / CloudFormation | Reproducible serverless infrastructure in [template.yaml](template.yaml) |
+| Amazon CloudWatch | API and Lambda logging configured in the cloud template |
+| AWS SAM CLI + DynamoDB Local | Executes the same backend and transaction code locally, using Docker |
+
+The recovery engine is deterministic and tested independently of AWS. DynamoDB, not the browser, is the authority for consent and commit in API mode.
+
+## Run it locally
+
+**No active AWS cloud account is required.** Install Python 3.12, Node.js 22.12+ (or 24), AWS CLI v2, AWS SAM CLI and Docker Desktop. Start Docker before running the backend.
+
+Terminal 1 — from the repository root:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+bash scripts/start_local.sh
+```
+
+On macOS, if SAM cannot detect running Docker, run `export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock"` before starting the script again.
+
+Terminal 2:
+
+```bash
+cd frontend
+npm ci
+VITE_API_BASE_URL=/ npm run dev
+```
+
+Open **http://localhost:5173**; the header should say **SAM Local API**.
+
+1. Click **Simulate Dense Fog Delay**.
+2. Click **Run DFS Cycle Recovery** to create the three-way proposal.
+3. Approve each participant (or select **Approve All**). Commit is blocked until all agree.
+4. Click **Commit Atomic Exchange** and inspect the updated schedule and transaction log.
+
+The script packages the Lambda, starts DynamoDB Local and creates the table; SAM listens on port 3000 and Vite proxies API requests. The first run pulls container images. Dummy credentials keep the local runner separate from your AWS account. To stop, press Ctrl+C in both terminals and run `docker compose -f compose.local.yaml down` from the root. Local database data is in-memory.
+
+## Verification
+
+**32 backend tests passed**, covering schedule validation, matching, proposal/consent state, stale revisions and transaction behaviour. Frontend production build and lint also passed.
+
+The end-to-end smoke test was run against the actual local SAM API and DynamoDB Local, not the browser simulator:
+
+```bash
+python3 scripts/smoke_local.py
+```
+
+```text
+PASS: health, 3-way recovery, premature commit blocked, approvals, atomic commit, no duplicate slots
+```
+
+Run the automated suite:
+
+```bash
+python -m pip install pytest moto ruff
+python -m pytest -q
+python -m ruff check backend tests scripts
+(cd frontend && npm ci && npm run build && npm run lint)
+```
+
+## Repository map
+
+| Path | Purpose |
+| --- | --- |
+| [backend/](backend/) | Python Lambda, models, graph engine and DynamoDB persistence |
+| [frontend/](frontend/) | React dashboard, cycle visualizer and consent workflow |
+| [fixtures/](fixtures/) | Reproducible winter disruption scenario |
+| [tests/](tests/) | Automated tests, including Moto-backed DynamoDB tests |
+| [scripts/](scripts/) | Lambda packaging, local runtime and smoke test |
+| [docs/architecture.md](docs/architecture.md) | Architecture and transaction flow |
+
+## Cloud deployment and current limits
+
+The submission is verified on **AWS SAM Local + Amazon DynamoDB Local**. The cloud stack is defined in the SAM template, but live cloud deployment remains unverified: AWS service access is pending account activation/support.
+
+After activation, authenticate using `aws login`, select your AWS Region, and run from the root:
+
+```bash
+bash scripts/build_lambda.sh
+sam deploy --guided
+```
+
+Set the frontend backend URL to the stack's `ApiUrl`. The template uses cloud DynamoDB by default; cloud usage may incur charges.
+
+This is a hackathon prototype, not a live university booking integration. The backend demo intentionally uses three synthetic participants and a simulated disruption; the live weather feed provides context rather than predicting individual travel delays. Approvals are role-played in one demo session, not independently authenticated student accounts. The browser-only mode is available separately and does not use AWS.
+

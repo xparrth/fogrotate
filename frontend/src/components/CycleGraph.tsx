@@ -44,9 +44,9 @@ export function CycleGraph({ appointments, proposal }: CycleGraphProps) {
 
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-      <div className="flex items-center justify-between px-2 pb-2 text-xs text-slate-400">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2 text-xs text-slate-400">
         <span>Directed Cycle ({count}-Way Exchange)</span>
-        <span className="font-mono text-sky-400">{proposal.id}</span>
+        <span className="font-mono text-sky-400 max-w-full truncate" title={proposal.id}>{proposal.id.length > 16 ? `${proposal.id.slice(0, 12)}…` : proposal.id}</span>
       </div>
       <svg viewBox="0 0 420 280" className="w-full h-64">
         <defs>
