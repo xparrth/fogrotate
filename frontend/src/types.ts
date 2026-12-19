@@ -29,6 +29,7 @@ export interface ExchangeProposal {
   consents: Record<string, ConsentState>
   recoveredCount: number
   createdAt: string
+  invitations?: Record<string, string>
   status: 'pending' | 'committed' | 'aborted'
 }
 

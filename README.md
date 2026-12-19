@@ -37,12 +37,24 @@ flowchart LR
 
 One disrupted appointment recovered through three voluntary moves. No additional capacity required.
 
+## Try different outcomes
+
+Report the student's expected arrival, rather than choosing a prewritten recovery. Lambda finds the result against the same three booked slots:
+
+| Reported arrival | Observed result |
+| --- | --- |
+| 9:20 AM (+20 min) | Two-person exchange |
+| 9:40 AM (+40 min) | Three-person exchange |
+| 10:00 AM (+60 min) | No safe exchange; existing bookings remain untouched |
+
+Each student can open a separate review link, accept or keep their slot, and return their decision to DynamoDB. The administrator refreshes consent and commits only when everybody agrees. After commitment, **Verify saved schedule** independently reads both stored records and checks the revision, committed state, unanimous approval, feasibility and unique slots. A JSON recovery receipt can be downloaded.
+
 ## What we built
 
 - **Weather-aware dashboard:** Delhi NCR visibility and temperature from [Open-Meteo](https://open-meteo.com/), a labelled fog simulation, availability windows, recovery metrics and an event log.
 - **Directed graph + DFS matching:** an edge A → B means A can attend B's current slot. The Python engine checks availability, service, resource, duration and exchange eligibility; it finds two- and three-person cycles without rotational duplicates.
 - **Ranked recommendations:** prioritise the number of disrupted appointments recovered, then fewer moves, then smaller total time shifts. Cycles that recover nobody are discarded.
-- **Consent before commitment:** each participant's decision is recorded in DynamoDB. A rejection or incomplete approval blocks the exchange.
+- **Consent before commitment:** participant-scoped, expiring bearer invitations provide a separate student review screen. Only the assigned move is returned and only that participant can decide with the invitation. Secrets are stored as hashes. A rejection or incomplete approval blocks the exchange.
 - **Atomic exchange:** the backend recomputes feasibility, checks appointment times, validates unique slots and uses DynamoDB conditional transactions to update the schedule and proposal together. Concurrent or stale changes cannot overwrite a newer revision.
 - **Isolated demo sessions:** bearer tokens separate sessions; expiring records and a fixed synthetic fixture make demonstrations repeatable. The separate recommendation API also accepts custom schedules (up to 30 appointments).
 
@@ -95,25 +107,26 @@ VITE_API_BASE_URL=/ npm run dev
 
 Open **http://localhost:5173**; the header should say **SAM Local API**.
 
-1. Click **Simulate Dense Fog Delay**.
-2. Click **Run DFS Cycle Recovery** to create the three-way proposal.
-3. Approve each participant (or select **Approve All**). Commit is blocked until all agree.
-4. Click **Commit Atomic Exchange** and inspect the updated schedule and transaction log.
+1. Select **09:40 AM** and click **Report fog delay**.
+2. Click **Find safe exchange** to generate the three-way proposal.
+3. Open a student's review link in a new tab, accept the move, then refresh consent in the office dashboard. Repeat for each student, or use the clearly labelled administrator demo shortcuts.
+4. Click **Commit atomic exchange**, then **Verify saved schedule** and download the receipt.
+5. Reset and try 09:20 AM for a two-way exchange or 10:00 AM for the safe no-match outcome.
 
 The script packages the Lambda, starts DynamoDB Local and creates the table; SAM listens on port 3000 and Vite proxies API requests. The first run pulls container images. Dummy credentials keep the local runner separate from your AWS account. To stop, press Ctrl+C in both terminals and run `docker compose -f compose.local.yaml down` from the root. Local database data is in-memory.
 
 ## Verification
 
-**32 backend tests passed**, covering schedule validation, matching, proposal/consent state, stale revisions and transaction behaviour. Frontend production build and lint also passed.
+**44 backend tests passed**, covering schedule validation, matching, proposal/consent state, stale revisions and transaction behaviour. Frontend production build and lint also passed.
 
-The end-to-end smoke test was run against the actual local SAM API and DynamoDB Local, not the browser simulator:
+The original three-way end-to-end smoke test passed on AWS SAM Local and DynamoDB Local. The expanded smoke test below exercises the upgraded workflow; it also passed against the Lambda handler served over HTTP with Moto-backed DynamoDB. Run it against SAM Local on your machine:
 
 ```bash
 python3 scripts/smoke_local.py
 ```
 
 ```text
-PASS: health, 3-way recovery, premature commit blocked, approvals, atomic commit, no duplicate slots
+PASS: 2/3-way recovery, scoped consent, blocked premature/rejected commit, no solution, read-back, unique slots
 ```
 
 Run the automated suite:
@@ -138,7 +151,7 @@ python -m ruff check backend tests scripts
 
 ## Cloud deployment and current limits
 
-The submission is verified on **AWS SAM Local + Amazon DynamoDB Local**. The cloud stack is defined in the SAM template, but live cloud deployment remains unverified: AWS service access is pending account activation/support.
+The original core workflow was verified on **AWS SAM Local + Amazon DynamoDB Local**. The expanded workflow has automated and HTTP integration coverage using Moto and can be rerun on SAM Local with the smoke script. The cloud stack is defined in the SAM template, but live cloud deployment remains unverified: AWS service access is pending account activation/support.
 
 After activation, authenticate using `aws login`, select your AWS Region, and run from the root:
 
@@ -149,5 +162,11 @@ sam deploy --guided
 
 Set the frontend backend URL to the stack's `ApiUrl`. The template uses cloud DynamoDB by default; cloud usage may incur charges.
 
-This is a hackathon prototype, not a live university booking integration. The backend demo intentionally uses three synthetic participants and a simulated disruption; the live weather feed provides context rather than predicting individual travel delays. Approvals are role-played in one demo session, not independently authenticated student accounts. The browser-only mode is available separately and does not use AWS.
+This is a hackathon prototype, not a live university booking integration. The backend demo intentionally uses three synthetic participants and a simulated disruption; the live weather feed provides context rather than predicting individual travel delays. Student review links are participant-scoped capabilities, not real student identity verification or notifications; administrator demo shortcuts are provided. Anyone with a student link can use that specific capability until expiry. No real students or production records are used. The browser-only mode is available separately and does not use AWS.
 
+
+## Submission notes
+
+- [Three-minute demonstration outline](docs/demo.md)
+- AI-assisted coding and documentation: ChatGPT. The recovery logic runs deterministically, without an LLM.
+- Weather context: [Open-Meteo](https://open-meteo.com/); fallback values are labelled.

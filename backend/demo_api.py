@@ -1,13 +1,14 @@
 
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import os
 import re
 import secrets
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import boto3
@@ -119,7 +120,7 @@ def session_view(store: DynamoStore, schedule_id: str) -> dict:
     }
 
 
-def create_session(store: DynamoStore) -> dict:
+def create_session(store: DynamoStore, arrival_delay_minutes: int = 40) -> dict:
     token = secrets.token_urlsafe(32)
     schedule_id = session_id_from_token(token)
 
@@ -129,15 +130,56 @@ def create_session(store: DynamoStore) -> dict:
         (root / "fixtures/fog_disruption.json").read_text()
     )
 
-    schedule = schedule.model_copy(
-        update={"schedule_id": schedule_id}
-    )
+    # The demo models a reported arrival, not a weather-derived prediction.
+    # Preserve the same booked slots; only the first student's window changes.
+    first = schedule.appointments[0]
+    arrival = first.slot.starts_at + timedelta(minutes=arrival_delay_minutes)
+    first.earliest_start = arrival
+    first.latest_start = max(arrival, schedule.appointments[-1].slot.starts_at)
+    schedule.schedule_id = schedule_id
+    schedule = Schedule.model_validate(schedule.model_dump())
 
     store.create_schedule(schedule)
 
     return {
         "session_token": token,
         **session_view(store, schedule_id),
+    }
+
+
+def student_review(store: DynamoStore, event: dict, method: str) -> tuple[int, dict]:
+    headers = {key.lower(): value for key, value in (event.get("headers") or {}).items()}
+    auth = headers.get("authorization", "")
+    match = re.fullmatch(r"Bearer ([a-f0-9]{64})\.([a-f0-9]{64})\.([A-Za-z0-9_-]{43})", auth)
+    if not match:
+        raise DemoError(401, "INVALID_INVITE", "Valid student invite required")
+    schedule_id, proposal_id, secret = match.groups()
+    record = store.get_proposal(schedule_id, proposal_id)
+    digest = hashlib.sha256(secret.encode()).hexdigest()
+    participant = next(
+        (key for key, value in record.get("invitation_hashes", {}).items()
+         if hmac.compare_digest(value, digest)),
+        None,
+    )
+    if participant is None:
+        raise DemoError(401, "INVALID_INVITE", "Invalid student invite")
+    if method == "POST":
+        data = parse_body(event)
+        if set(data) != {"decision"} or data["decision"] not in ("approved", "rejected"):
+            raise DemoError(400, "INVALID_DECISION", "Choose approve or decline")
+        record = store.record_decision(schedule_id, proposal_id, participant, data["decision"])
+    elif method != "GET":
+        raise DemoError(404, "NOT_FOUND", "Endpoint not found")
+    move = next(
+        move for move in json.loads(record["proposal_json"])["moves"]
+        if move["participant_id"] == participant
+    )
+    return 200, {
+        "participant_id": participant,
+        "from_start": move["from_start"],
+        "to_start": move["to_start"],
+        "decision": record["decisions"][participant],
+        "proposal_status": record["status"],
     }
 
 
@@ -152,7 +194,18 @@ def handle_demo(event: dict, method: str, path: str):
         )
 
         if method == "POST" and path == "/api/v1/demo/sessions":
-            return 201, create_session(store)
+            data = parse_body(event) if event.get("body") else {}
+            delay = data.get("arrival_delay_minutes", 40)
+            if type(delay) is not int or delay not in (0, 20, 40, 60):
+                raise DemoError(
+                    400, "INVALID_ARRIVAL", "Arrival delay must be 0, 20, 40 or 60 minutes"
+                )
+            if set(data) - {"arrival_delay_minutes"}:
+                raise DemoError(400, "INVALID_BODY", "Unexpected session fields")
+            return 201, create_session(store, delay)
+
+        if path == "/api/v1/demo/review":
+            return student_review(store, event, method)
 
         schedule_id = authenticated_session(event)
 
@@ -178,11 +231,24 @@ def handle_demo(event: dict, method: str, path: str):
             )
 
             if path == "/api/v1/demo/proposals":
-                record = store.create_proposal(
-                    schedule_id, proposal_id
-                )
-
-                return 201, proposal_view(record)
+                # Only the administrative session receives unguessable invite secrets.
+                schedule, _ = store.get_schedule(schedule_id)
+                secrets_by_participant = {
+                    appointment.participant_id: secrets.token_urlsafe(32)
+                    for appointment in schedule.appointments
+                }
+                hashes = {
+                    key: hashlib.sha256(value.encode()).hexdigest()
+                    for key, value in secrets_by_participant.items()
+                }
+                record = store.create_proposal(schedule_id, proposal_id, hashes)
+                return 201, {
+                    **proposal_view(record),
+                    "invitations": {
+                        key: f"{schedule_id}.{proposal_id}.{secrets_by_participant[key]}"
+                        for key in record["decisions"]
+                    },
+                }
 
             if path == "/api/v1/demo/decisions":
                 participant_id = data.get("participant_id")

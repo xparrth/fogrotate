@@ -1,762 +1,316 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  CloudFog,
-  Database,
-  GitBranch,
-  RefreshCw,
-  RotateCcw,
-  ShieldCheck,
-  Sparkles,
-  XCircle,
+  AlertTriangle, ArrowRight, Check, CheckCircle2, ChevronDown, CloudFog, Database,
+  Download, GitBranch, LoaderCircle, LockKeyhole, RotateCcw, ShieldCheck, XCircle,
 } from 'lucide-react'
 import { CycleGraph } from './components/CycleGraph'
 import {
-  applyAtomicExchange,
-  commitAwsExchange,
-  createAwsProposal,
-  fetchLiveVisibility,
-  findRecoveryCycle,
-  sendAwsDecision,
-  startAwsDemoSession,
+  applyAtomicExchange, commitAwsExchange, createAwsProposal, fetchLiveVisibility,
+  findRecoveryCycle, sendAwsDecision, startAwsDemoSession, verifyAwsExchange, fetchAwsProposal,
 } from './engine'
-import { ALL_SLOTS, INITIAL_APPOINTMENTS } from './types'
-import type {
-  Appointment,
-  ConsentState,
-  ExchangeProposal,
-  TransactionLog,
-  WeatherInfo,
-} from './types'
+import { INITIAL_APPOINTMENTS } from './types'
+import { StudentReview } from './components/StudentReview'
+import type { Appointment, ExchangeProposal, WeatherInfo } from './types'
 
-const initialApiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
-
-function initialAppointmentsForMode(url: string): Appointment[] {
-  return url.trim() ? INITIAL_APPOINTMENTS.slice(0, 3) : INITIAL_APPOINTMENTS
-}
+const delays = [
+  { minutes: 20, time: '09:20 AM', label: '+20 min' },
+  { minutes: 40, time: '09:40 AM', label: '+40 min' },
+  { minutes: 60, time: '10:00 AM', label: '+60 min' },
+] as const
+type Delay = typeof delays[number]['minutes']
+const initialUrl = import.meta.env.VITE_API_BASE_URL ?? '/'
+const fresh = () => INITIAL_APPOINTMENTS.slice(0, 3).map(a => ({ ...a }))
+const timeNow = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+type Event = { time: string; message: string; kind: 'info' | 'success' | 'warning' }
+type Phase = 'ready' | 'reported' | 'review' | 'unavailable' | 'committed' | 'aborted'
+const slotKey = (items: Appointment[]) => items.map(a => `${a.id}:${a.slotTime}`).sort().join('|')
 
 export default function App() {
-  const [appointments, setAppointments] = useState<Appointment[]>(() =>
-    initialAppointmentsForMode(initialApiBaseUrl)
-  )
-  const [proposal, setProposal] = useState<ExchangeProposal | null>(null)
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [apiBaseUrl, setApiBaseUrl] = useState(initialApiBaseUrl)
-  const [awsToken, setAwsToken] = useState<string | null>(null)
-  const [participantMap, setParticipantMap] = useState<Record<string, string>>({})
-  const [showApiConfig, setShowApiConfig] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [weather, setWeather] = useState<WeatherInfo>({
-    city: 'Delhi NCR',
-    visibilityMeters: 320,
-    temperatureC: 8,
-    fogSeverity: 'dense',
-    updatedAt: 'Live',
-    source: 'simulated',
-  })
-  const [logs, setLogs] = useState<TransactionLog[]>(() => [
-    {
-      id: 'log-init',
-      timestamp: new Date().toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      }),
-      type: 'WEATHER',
-      message: 'Winter fog monitor initialized for Delhi NCR.',
-    },
-  ])
+  const params = new URLSearchParams(window.location.hash.slice(1))
+  const invitation = params.get('review')
+  return invitation ? <StudentReview invite={invitation} baseUrl={params.get('api') || initialUrl}/> : <Dashboard/>
+}
 
-  const addLog = (type: TransactionLog['type'], message: string, txId?: string) => {
-    setLogs((prev) => [
-      {
-        id: `log-${Math.random().toString(36).slice(2, 8)}`,
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }),
-        type,
-        message,
-        txId,
-      },
-      ...prev.slice(0, 14),
-    ])
-  }
+function Dashboard() {
+  const [apiUrl, setApiUrl] = useState(initialUrl)
+  const [settings, setSettings] = useState(false)
+  const [weather, setWeather] = useState<WeatherInfo | null>(null)
+  const [delay, setDelay] = useState<Delay>(40)
+  const [phase, setPhase] = useState<Phase>('ready')
+  const [appointments, setAppointments] = useState<Appointment[]>(fresh)
+  const [proposal, setProposal] = useState<ExchangeProposal | null>(null)
+  const [token, setToken] = useState<string | null>(null)
+  const [candidate, setCandidate] = useState<string | null>(null)
+  const [invitations, setInvitations] = useState<Record<string, string>>({})
+  const [participants, setParticipants] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [revision, setRevision] = useState<number | null>(null)
+  const [verified, setVerified] = useState(false)
+  const [events, setEvents] = useState<Event[]>([])
+  const awsMode = Boolean(apiUrl.trim())
+  const arrival = delays.find(d => d.minutes === delay)!
+  const disrupted = appointments.filter(a => a.status === 'delayed').length
+  const recovered = appointments.filter(a => a.status === 'recovered').length
+  const beforeDisrupted = phase === 'ready' ? 0 : 1
+  const allApproved = !!proposal && proposal.cycleIds.every(id => proposal.consents[id] === 'approved')
+  const approvedCount = proposal?.cycleIds.filter(id => proposal.consents[id] === 'approved').length ?? 0
+  const currentStep = phase === 'ready' ? 0 : phase === 'reported' ? 1 : phase === 'committed' ? 3 : 2
+  const addEvent = (message: string, kind: Event['kind'] = 'info') =>
+    setEvents(prev => [{ message, kind, time: timeNow() }, ...prev].slice(0, 20))
 
   useEffect(() => {
     let active = true
-    fetchLiveVisibility()
-      .then((info) => {
-        if (!active) return
-        setWeather((current) => current.visibilityMeters === 180 && current.source === 'simulated' ? current : info)
-        addLog(
-          'WEATHER',
-          `${info.source === 'open-meteo' ? 'Open-Meteo' : 'Fallback'} visibility: ${info.visibilityMeters}m (${info.fogSeverity.toUpperCase()}).`
-        )
-      })
-      .catch(() => {})
+    fetchLiveVisibility().then(info => { if (active) setWeather(info) })
     return () => { active = false }
   }, [])
 
-  const stats = useMemo(() => {
-    const delayed = appointments.filter((a) => a.status === 'delayed').length
-    const feasible = appointments.length - delayed
-    const recovered = appointments.filter((a) => a.status === 'recovered').length
-    return { delayed, feasible, recovered, total: appointments.length }
-  }, [appointments])
-
-  const allApproved = useMemo(() => {
-    if (!proposal || proposal.status !== 'pending') return false
-    return proposal.cycleIds.every((id) => proposal.consents[id] === 'approved')
-  }, [proposal])
-
-  const anyDeclined = useMemo(() => {
-    if (!proposal) return false
-    return proposal.cycleIds.some((id) => proposal.consents[id] === 'declined')
-  }, [proposal])
-
-  const triggerFogDemo = () => {
-    setErrorMsg(null)
+  const clear = () => {
+    setPhase('ready')
+    setAppointments(fresh())
     setProposal(null)
-    setEditingId(null)
-    setAwsToken(null)
-    setParticipantMap({})
-    setWeather({
-      city: 'Delhi NCR',
-      visibilityMeters: 180,
-      temperatureC: 7,
-      fogSeverity: 'dense',
-      updatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      source: 'simulated',
-    })
-    setAppointments(
-      initialAppointmentsForMode(apiBaseUrl).map((apt) =>
-        apt.id === 'apt-1'
-          ? {
-              ...apt,
-              slotTime: '09:00 AM',
-              availableSlots: ['09:40 AM'],
-              status: 'delayed',
-              delayReason: 'Dense fog delayed morning train — arrives 09:40 AM',
-            }
-          : apt
-      )
-    )
-    addLog(
-      'WEATHER',
-      'Dense fog disruption simulated (180m visibility). Aarav Sharma delayed to 09:40 AM.'
-    )
+    setToken(null)
+    setCandidate(null)
+    setInvitations({})
+    setParticipants({})
+    setRevision(null)
+    setVerified(false)
+    setError('')
+    setEvents([])
   }
 
-  const toggleAvailableSlot = (aptId: string, slot: string) => {
-    setAppointments((prev) =>
-      prev.map((apt) => {
-        if (apt.id !== aptId) return apt
-        const exists = apt.availableSlots.includes(slot)
-        const nextSlots = exists
-          ? apt.availableSlots.filter((s) => s !== slot)
-          : [...apt.availableSlots, slot]
-        const isDelayed = !nextSlots.includes(apt.slotTime)
-        return {
-          ...apt,
-          availableSlots: nextSlots,
-          status: isDelayed ? 'delayed' : 'scheduled',
-          delayReason: isDelayed ? 'Reported fog transport delay' : undefined,
-        }
-      })
-    )
-  }
-
-  const runRecovery = async () => {
-    setBusy(true)
-    setErrorMsg(null)
-    setProposal(null)
-    setAwsToken(null)
-    setParticipantMap({})
+  const report = async () => {
+    setBusy('Saving arrival report')
+    setError('')
     try {
-      const url = apiBaseUrl.trim()
-      if (url) {
-        const session = await startAwsDemoSession(url)
-        setAwsToken(session.token)
-        setParticipantMap(session.participantByAppt)
+      if (awsMode) {
+        const session = await startAwsDemoSession(apiUrl.trim(), delay)
+        setToken(session.token)
+        setParticipants(session.participantByAppt)
+        setCandidate(session.rawProposalId)
         setAppointments(session.appointments)
-
-        if (!session.rawProposalId) {
-          setProposal(null)
-          setErrorMsg('No feasible exchange cycle returned by AWS backend.')
-          addLog('ROLLBACK', 'AWS Lambda returned no valid recovery cycles.')
-          return
-        }
-
-        const created = await createAwsProposal(url, session.token, session.rawProposalId)
-        setProposal(created)
-        addLog(
-          'PROPOSAL',
-          `AWS DynamoDB session started. Created ${created.cycleIds.length}-way proposal (${created.id.slice(0, 10)}…).`
-        )
-        return
-      }
-
-      const found = findRecoveryCycle(appointments, 3)
-      if (!found) {
-        setProposal(null)
-        setErrorMsg(
-          'No feasible directed exchange cycle found for the current availability windows.'
-        )
-        addLog('ROLLBACK', 'DFS completed: no valid multi-party cycle found.')
+        addEvent(`Arrival report stored in DynamoDB: Aarav can arrive at ${arrival.time}.`, 'success')
       } else {
-        setProposal(found)
-        addLog(
-          'PROPOSAL',
-          `Discovered ${found.cycleIds.length}-way directed cycle (${found.id}) with 0 extra slots needed.`
-        )
+        setAppointments(fresh().map((a, i) => i === 0 ? {
+          ...a, availableSlots: delay === 20 ? ['09:20 AM', '09:40 AM'] : [arrival.time], status: 'delayed', delayReason: 'Reported fog travel delay',
+        } : a))
+        addEvent('Arrival report simulated in browser.')
       }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Recovery engine error')
-    } finally {
-      setBusy(false)
-    }
+      setPhase('reported')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save arrival report')
+    } finally { setBusy('') }
   }
 
-  const updateConsent = async (studentId: string, state: ConsentState) => {
-    if (!proposal || proposal.status !== 'pending' || state === 'pending') return
-
-    const student = appointments.find((a) => a.id === studentId)
-    const url = apiBaseUrl.trim()
-
-    if (url && awsToken) {
-      const participantId = participantMap[studentId]
-      if (!participantId) return
-      setBusy(true)
-      setErrorMsg(null)
-      try {
-        const updated = await sendAwsDecision(
-          url,
-          awsToken,
-          proposal.id,
-          participantId,
-          state === 'approved' ? 'approved' : 'rejected'
-        )
-        setProposal(updated)
-        if (state === 'declined') {
-          addLog(
-            'ROLLBACK',
-            `${student?.studentName ?? studentId} rejected in DynamoDB. Proposal aborted.`
-          )
-        } else {
-          addLog(
-            'CONSENT',
-            `${student?.studentName ?? studentId} approved in DynamoDB.`
-          )
-        }
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Failed to record decision')
-      } finally {
-        setBusy(false)
-      }
-      return
-    }
-
-    const nextConsents = { ...proposal.consents, [studentId]: state }
-    if (state === 'declined') {
-      setProposal({ ...proposal, consents: nextConsents, status: 'aborted' })
-      addLog(
-        'ROLLBACK',
-        `${student?.studentName ?? studentId} declined. Atomic exchange safely aborted.`
-      )
-    } else {
-      setProposal({ ...proposal, consents: nextConsents })
-      addLog('CONSENT', `${student?.studentName ?? studentId} approved the slot exchange.`)
-    }
-  }
-
-  const approveAll = async () => {
-    if (!proposal || proposal.status !== 'pending') return
-
-    const url = apiBaseUrl.trim()
-    if (url && awsToken) {
-      setBusy(true)
-      setErrorMsg(null)
-      try {
-        let latest = proposal
-        for (const id of proposal.cycleIds) {
-          if (latest.consents[id] === 'approved') continue
-          const participantId = participantMap[id]
-          if (!participantId) continue
-          latest = await sendAwsDecision(url, awsToken, latest.id, participantId, 'approved')
-        }
-        setProposal(latest)
-        addLog(
-          'CONSENT',
-          `All ${latest.cycleIds.length} approvals recorded in DynamoDB.`
-        )
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Failed to record approvals')
-      } finally {
-        setBusy(false)
-      }
-      return
-    }
-
-    const nextConsents: Record<string, ConsentState> = {}
-    for (const id of proposal.cycleIds) {
-      nextConsents[id] = 'approved'
-    }
-    setProposal({ ...proposal, consents: nextConsents })
-    addLog(
-      'CONSENT',
-      `All ${proposal.cycleIds.length} participants approved proposal ${proposal.id}.`
-    )
-  }
-
-  const commitAtomic = async () => {
-    if (!proposal || !allApproved) return
-    setBusy(true)
-    setErrorMsg(null)
+  const recover = async () => {
+    setBusy('Finding safe exchanges')
+    setError('')
     try {
-      const url = apiBaseUrl.trim()
-      if (url && awsToken) {
-        const recoveredIds = appointments
-          .filter((a) => a.status === 'delayed' && proposal.cycleIds.includes(a.id))
-          .map((a) => a.id)
-        const result = await commitAwsExchange(url, awsToken, proposal.id, recoveredIds)
+      const found = awsMode
+        ? token && candidate ? await createAwsProposal(apiUrl.trim(), token, candidate) : null
+        : findRecoveryCycle(appointments)
+      setProposal(found)
+      setInvitations(found?.invitations ?? {})
+      if (!found) {
+        setPhase('unavailable')
+        addEvent('No feasible exchange. Existing bookings remain unchanged.', 'warning')
+      } else {
+        setPhase('review')
+        addEvent(`${found.cycleIds.length}-person cycle found; ${found.recoveredCount} disruption recoverable. Awaiting consent.`, 'success')
+      }
+    } catch (e) { setError(e instanceof Error ? e.message : 'Recovery failed') }
+    finally { setBusy('') }
+  }
+
+  const decision = async (id: string, accept: boolean) => {
+    if (!proposal || phase !== 'review') return
+    setBusy('Recording decision')
+    setError('')
+    try {
+      const next = awsMode && token
+        ? await sendAwsDecision(apiUrl.trim(), token, proposal.id, participants[id], accept ? 'approved' : 'rejected')
+        : { ...proposal, status: accept ? 'pending' as const : 'aborted' as const, consents: { ...proposal.consents, [id]: accept ? 'approved' as const : 'declined' as const } }
+      setProposal(next)
+      const name = appointments.find(a => a.id === id)?.studentName ?? id
+      addEvent(`${name} ${accept ? 'accepted the new slot' : 'declined; no bookings changed'}.`, accept ? 'success' : 'warning')
+      if (!accept) setPhase('aborted')
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not record decision') }
+    finally { setBusy('') }
+  }
+
+  const refreshConsent = async () => {
+    if (!proposal || !token || phase !== 'review') return
+    setBusy('Refreshing student decisions')
+    setError('')
+    try {
+      const next = await fetchAwsProposal(apiUrl.trim(), token, proposal.id)
+      setProposal(next)
+      if (next.status === 'aborted') {
+        setPhase('aborted')
+        addEvent('A student declined via their review link; bookings unchanged.', 'warning')
+      } else {
+        addEvent(`Read ${next.cycleIds.filter(id => next.consents[id] === 'approved').length} approved decisions from DynamoDB.`, 'success')
+      }
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not refresh student decisions') }
+    finally { setBusy('') }
+  }
+
+  const studentLink = (id: string) => {
+    const invite = invitations[participants[id]]
+    if (!invite) return null
+    return `${window.location.origin}${window.location.pathname}#${new URLSearchParams({ review: invite, api: apiUrl.trim() })}`
+  }
+
+  const commit = async () => {
+    if (!proposal || !allApproved || phase !== 'review') return
+    setBusy('Committing all moves atomically')
+    setError('')
+    try {
+      if (awsMode && token) {
+        const ids = appointments.filter(a => a.status === 'delayed').map(a => a.id)
+        const result = await commitAwsExchange(apiUrl.trim(), token, proposal.id, ids)
         setAppointments(result.appointments)
         setProposal(result.proposal)
-        addLog(
-          'ATOMIC_COMMIT',
-          `DynamoDB TransactWrite committed ${proposal.cycleIds.length}-way swap atomically.`,
-          `ddb-${proposal.id.slice(0, 12)}`
-        )
-        return
+        setRevision(result.revision)
+        addEvent(`DynamoDB transaction committed at schedule revision ${result.revision}.`, 'success')
+      } else {
+        setAppointments(applyAtomicExchange(appointments, proposal))
+        setProposal({ ...proposal, status: 'committed' })
+        addEvent('Browser-only exchange simulated.', 'success')
       }
+      setPhase('committed')
+    } catch (e) { setError(e instanceof Error ? e.message : 'Commit failed') }
+    finally { setBusy('') }
+  }
 
-      const txId = `local-tx-${Math.random().toString(36).slice(2, 10)}`
-      setAppointments((prev) => applyAtomicExchange(prev, proposal))
-      setProposal({ ...proposal, status: 'committed' })
-      addLog(
-        'ATOMIC_COMMIT',
-        `Committed ${proposal.cycleIds.length}-way swap atomically. Zero double bookings.`,
-        txId
-      )
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Atomic commit failed')
-    } finally {
-      setBusy(false)
+  const verify = async () => {
+    if (!token || !proposal || phase !== 'committed') return
+    setBusy('Reading saved records')
+    setError('')
+    setVerified(false)
+    try {
+      const saved = await verifyAwsExchange(apiUrl.trim(), token, proposal.id)
+      if (saved.proposal.status !== 'committed' ||
+        saved.revision !== revision ||
+        slotKey(saved.appointments) !== slotKey(appointments) ||
+        saved.appointments.some(a => a.status === 'delayed') ||
+        new Set(saved.appointments.map(a => a.slotTime)).size !== saved.appointments.length ||
+        !saved.proposal.cycleIds.every(id => saved.proposal.consents[id] === 'approved')) {
+        throw new Error('Saved records did not match the displayed recovery.')
+      }
+      setVerified(true)
+      addEvent('Independent DynamoDB read-back: committed proposal, unanimous consent, all feasible, unique slots.', 'success')
+    } catch (e) { setError(e instanceof Error ? e.message : 'Verification failed') }
+    finally { setBusy('') }
+  }
+
+  const download = () => {
+    if (!proposal || phase !== 'committed') return
+    const details = {
+      product: 'FogRotate', mode: awsMode ? 'AWS API / demo' : 'browser simulation',
+      simulated_arrival_delay_minutes: delay, proposal_id: proposal.id,
+      schedule_revision: revision, read_back_verified: verified,
+      recovered_appointments: recovered, additional_slots: 0,
+      moves: proposal.edges.map(e => ({ student: e.fromName, from: e.fromSlot, to: e.targetSlot, consent: proposal.consents[e.fromId] })),
+      schedule: appointments.map(a => ({ student: a.studentName, slot: a.slotTime, status: a.status })),
     }
+    const url = URL.createObjectURL(new Blob([JSON.stringify(details, null, 2)], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url; link.download = 'fogrotate-recovery-receipt.json'; link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 500)
   }
-
-  const resetForMode = (url: string) => {
-    setAppointments(initialAppointmentsForMode(url))
-    setProposal(null)
-    setEditingId(null)
-    setAwsToken(null)
-    setParticipantMap({})
-    setErrorMsg(null)
-    addLog('WEATHER', 'Schedule reset to initial fully booked morning state.')
-  }
-
-  const resetAll = () => resetForMode(apiBaseUrl)
-
-  const severityStyles =
-    weather.fogSeverity === 'dense'
-      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-      : weather.fogSeverity === 'moderate'
-        ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
-        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur sticky top-0 z-20">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400">
-              <CloudFog className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-lg font-semibold tracking-tight text-white">FogRotate</h1>
-              <p className="text-xs text-slate-400">
-                Weather-Aware Multi-Party Appointment Recovery
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-medium ${severityStyles}`}
-            >
-              <CloudFog className="w-3.5 h-3.5" />
-              <span>
-                {weather.city}: {weather.visibilityMeters}m • {weather.temperatureC}°C (
-                {weather.fogSeverity.toUpperCase()}){weather.source === 'simulated' ? ' · Simulated' : ''}
-              </span>
-            </div>
-
-            <button
-              onClick={() => setShowApiConfig((v) => !v)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs text-slate-300 transition"
-            >
-              <Database className="w-3.5 h-3.5 text-sky-400" />
-              {apiBaseUrl.trim() === '/' ? 'SAM Local API' : apiBaseUrl.trim() ? 'AWS API configured' : 'Browser Simulator'}
-            </button>
-
-            <button
-              onClick={resetAll}
-              disabled={busy}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs text-slate-300 transition"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reset
-            </button>
+    <div className="app">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand"><div className="brand-icon"><CloudFog size={25} strokeWidth={2}/></div><div><strong>FogRotate</strong><span>Campus scheduling</span></div></div>
+          <div className="header-actions">
+            <button className="runtime" onClick={() => setSettings(!settings)} aria-expanded={settings} disabled={!!busy}><Database size={15}/><span>{awsMode ? apiUrl.trim() === '/' ? 'AWS SAM Local' : 'AWS API' : 'Browser simulator'}</span><ChevronDown size={14}/></button>
+            <button className="button ghost" onClick={clear} disabled={!!busy}><RotateCcw size={16}/> Reset demo</button>
           </div>
         </div>
-
-        {showApiConfig && (
-          <div className="border-t border-slate-800 bg-slate-900/90 px-4 sm:px-6 py-3">
-            <div className="max-w-7xl mx-auto flex flex-wrap items-center gap-3">
-              <label className="text-xs text-slate-300 font-medium">
-                Backend URL:
-              </label>
-              <input
-                type="text"
-                value={apiBaseUrl}
-                disabled={busy}
-                onChange={(e) => {
-                  resetForMode(e.target.value)
-                  setApiBaseUrl(e.target.value)
-                }}
-                placeholder="https://xxxx.execute-api.ap-south-1.amazonaws.com"
-                className="flex-1 min-w-[260px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
-              />
-              <span className="text-xs text-slate-400">
-                Use / for SAM Local, a deployed API URL for cloud, or blank for browser simulation.
-              </span>
-            </div>
-          </div>
-        )}
+        {settings && <div className="settings"><label htmlFor="api-url">Backend endpoint</label><input id="api-url" value={apiUrl} onChange={e => { clear(); setApiUrl(e.target.value) }} disabled={!!busy}/><span>Use / for SAM Local. Leave blank for browser-only simulation.</span></div>}
       </header>
-
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <p className="text-xs text-slate-400">Feasible Appointments</p>
-            <p className="text-2xl font-bold text-white mt-1">
-              {stats.feasible}/{stats.total}
-            </p>
-            <p className="text-xs text-slate-500 mt-1">
-              {stats.delayed > 0 ? `${stats.delayed} disrupted by fog` : 'All slots achievable'}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <p className="text-xs text-slate-400">Additional Slots Needed</p>
-            <p className="text-2xl font-bold text-emerald-400 mt-1">0</p>
-            <p className="text-xs text-slate-500 mt-1">100% fully booked schedule</p>
-          </div>
-
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <p className="text-xs text-slate-400">Appointments Recovered</p>
-            <p className="text-2xl font-bold text-sky-400 mt-1">{stats.recovered}</p>
-            <p className="text-xs text-slate-500 mt-1">{proposal?.status === 'committed' ? `${proposal.cycleIds.length} appointments exchanged` : 'Via atomic cycle exchanges'}</p>
-          </div>
-
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between">
-            <p className="text-xs text-slate-400">Quick Demo Action</p>
-            <button
-              onClick={triggerFogDemo}
-              disabled={busy}
-              className="mt-2 w-full flex items-center justify-center gap-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold py-2 px-3 transition"
-            >
-              <AlertTriangle className="w-3.5 h-3.5" />
-              Simulate Dense Fog Delay
-            </button>
-          </div>
-        </section>
-
-        {errorMsg && (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200 flex items-center gap-2">
-            <XCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <section className="lg:col-span-7 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-semibold text-white">
-                  Morning Appointment Schedule
-                </h2>
-                <p className="text-xs text-slate-400">
-                  University Admin Office • All {appointments.length} slots booked • {apiBaseUrl.trim() ? 'Server-side demo fixture' : 'Click Check-in to adjust availability'}
-                </p>
-              </div>
-              <button
-                onClick={runRecovery}
-                disabled={busy}
-                className="flex items-center gap-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold text-xs px-4 py-2.5 transition shadow-lg shadow-sky-500/20"
-              >
-                {busy ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
-                Run DFS Cycle Recovery
-              </button>
-            </div>
-
-            <div className="space-y-2.5">
-              {appointments.map((apt) => {
-                const isEditing = editingId === apt.id
-                const inCycle = proposal?.cycleIds.includes(apt.id)
-                const badgeClass =
-                  apt.status === 'delayed'
-                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                    : apt.status === 'recovered'
-                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                      : apt.status === 'rescheduled'
-                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
-                        : 'bg-slate-800 text-slate-300 border-slate-700'
-
-                return (
-                  <div
-                    key={apt.id}
-                    className={`rounded-xl border p-4 transition ${
-                      inCycle
-                        ? 'border-sky-500/50 bg-sky-950/20'
-                        : 'border-slate-800 bg-slate-900/50 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <div className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 font-mono text-xs font-semibold text-sky-300">
-                          {apt.slotTime}
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-semibold text-white">
-                              {apt.studentName}
-                            </span>
-                            <span className="text-[11px] font-mono text-slate-500">
-                              {apt.rollNumber}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-400">{apt.purpose}</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`px-2.5 py-1 rounded-full border text-[11px] font-medium capitalize ${badgeClass}`}
-                        >
-                          {apt.status}
-                        </span>
-                        {!apiBaseUrl.trim() && (
-                          <button
-                            onClick={() => setEditingId(isEditing ? null : apt.id)}
-                            className="text-xs text-sky-400 hover:text-sky-300 px-2 py-1 rounded-md hover:bg-slate-800 transition"
-                          >
-                            {isEditing ? 'Done' : 'Check-in'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {apt.delayReason && (
-                      <p className="mt-2 text-xs text-amber-300/90 flex items-center gap-1.5">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        {apt.delayReason}
-                      </p>
-                    )}
-
-                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] text-slate-500 mr-1">Can attend:</span>
-                      {apt.availableSlots.map((slot) => (
-                        <span
-                          key={slot}
-                          className="px-2 py-0.5 rounded bg-slate-800/80 text-[11px] font-mono text-slate-300"
-                        >
-                          {slot}
-                        </span>
-                      ))}
-                    </div>
-
-                    {isEditing && !apiBaseUrl.trim() && (
-                      <div className="mt-3 pt-3 border-t border-slate-800">
-                        <p className="text-xs text-slate-400 mb-2">
-                          Select slots {apt.studentName.split(' ')[0]} can realistically reach
-                          today:
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          {ALL_SLOTS.map((slot) => {
-                            const active = apt.availableSlots.includes(slot)
-                            return (
-                              <button
-                                key={slot}
-                                onClick={() => toggleAvailableSlot(apt.id, slot)}
-                                className={`px-2.5 py-1 rounded-lg text-xs font-mono border transition ${
-                                  active
-                                    ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-600'
-                                }`}
-                              >
-                                {slot}
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          </section>
-
-          <section className="lg:col-span-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <GitBranch className="w-4 h-4 text-sky-400" />
-                <h2 className="text-base font-semibold text-white">
-                  Cycle Visualizer & Atomic Consent
-                </h2>
-              </div>
-            </div>
-
-            <CycleGraph appointments={appointments} proposal={proposal} />
-
-            {proposal && (
-              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-sm font-semibold text-white">Multi-Party Consent</h3>
-                    <p className="text-xs text-slate-400">
-                      {apiBaseUrl.trim() ? 'Every participant must approve before DynamoDB commits the swap' : 'Every participant must approve before the simulated swap'}
-                    </p>
-                  </div>
-                  {proposal.status === 'pending' && (
-                    <button
-                      onClick={approveAll}
-                      disabled={busy}
-                      className="text-xs font-medium text-emerald-400 hover:text-emerald-300 disabled:opacity-50"
-                    >
-                      Approve All
-                    </button>
-                  )}
-                </div>
-
-                <div className="space-y-2">
-                  {proposal.edges.map((edge) => {
-                    const state = proposal.consents[edge.fromId]
-                    return (
-                      <div
-                        key={edge.fromId}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-white truncate">
-                            {edge.fromName}
-                          </p>
-                          <p className="text-[11px] font-mono text-slate-400 flex items-center gap-1 mt-0.5">
-                            <span>{edge.fromSlot}</span>
-                            <ArrowRight className="w-3 h-3 text-sky-400" />
-                            <span className="text-emerald-300">{edge.targetSlot}</span>
-                          </p>
-                        </div>
-
-                        {proposal.status === 'pending' ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              disabled={busy}
-                              onClick={() => updateConsent(edge.fromId, 'approved')}
-                              className={`px-2.5 py-1 rounded-md text-xs font-medium transition disabled:opacity-50 ${
-                                state === 'approved'
-                                  ? 'bg-emerald-500 text-slate-950'
-                                  : 'bg-slate-800 text-slate-300 hover:bg-emerald-500/20 hover:text-emerald-300'
-                              }`}
-                            >
-                              Approve
-                            </button>
-                            <button
-                              disabled={busy}
-                              onClick={() => updateConsent(edge.fromId, 'declined')}
-                              className="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-300 hover:bg-rose-500/20 hover:text-rose-300 transition disabled:opacity-50"
-                            >
-                              Decline
-                            </button>
-                          </div>
-                        ) : (
-                          <span
-                            className={`text-xs font-medium capitalize ${
-                              state === 'approved' ? 'text-emerald-400' : 'text-rose-400'
-                            }`}
-                          >
-                            {state}
-                          </span>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-
-                {proposal.status === 'pending' && (
-                  <button
-                    onClick={commitAtomic}
-                    disabled={!allApproved || busy}
-                    className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-semibold text-xs py-2.5 transition"
-                  >
-                    <ShieldCheck className="w-4 h-4" />
-                    {allApproved
-                      ? 'Commit Atomic Exchange (All-or-Nothing)'
-                      : 'Waiting for Unanimous Consent'}
-                  </button>
-                )}
-
-                {proposal.status === 'committed' && (
-                  <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200 flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>
-                      Atomic transaction committed. All {proposal.cycleIds.length} slots updated
-                      simultaneously.
-                    </span>
-                  </div>
-                )}
-
-                {anyDeclined && proposal.status === 'aborted' && (
-                  <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200 flex items-center gap-2">
-                    <XCircle className="w-4 h-4 shrink-0" />
-                    <span>Exchange aborted. Zero bookings were modified.</span>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2.5">
-                Transaction & Event Log
-              </h3>
-              <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                {logs.map((entry) => (
-                  <div key={entry.id} className="text-xs border-l-2 border-slate-700 pl-2.5 py-0.5">
-                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-500">
-                      <span>{entry.type}</span>
-                      <span>{entry.timestamp}</span>
-                    </div>
-                    <p className="text-slate-300 mt-0.5">{entry.message}</p>
-                    {entry.txId && (
-                      <p className="text-[10px] font-mono text-emerald-400 mt-0.5">
-                        TX: {entry.txId}
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </section>
+      <main>
+        <div className="page-title">
+          <div><div className="context">UNIVERSITY ADMIN OFFICE <span>·</span> WINTER MORNING</div><h1>Appointment recovery</h1><p>Keep a fully booked morning moving, even when students are delayed.</p></div>
+          <div className="weather-card"><CloudFog size={29}/><div><span>Delhi NCR · {weather?.source === 'open-meteo' ? 'Live weather' : 'Weather context'}</span><strong>{weather ? `${weather.temperatureC}°C  ·  ${weather.visibilityMeters.toLocaleString()} m visibility` : 'Fetching weather…'}</strong><small>{weather?.source === 'simulated' ? 'Fallback example · not live' : 'Context only · travel delay reported by student'}</small></div></div>
         </div>
+        <div className="workflow" aria-label="Recovery progress">
+          {['Report delay', 'Find exchange', 'Collect consent', 'Confirm recovery'].map((label, i) => <div key={label} className={i === currentStep ? 'step active' : i < currentStep ? 'step done' : 'step'}><span>{i < currentStep || phase === 'committed' ? <Check size={15}/> : i + 1}</span><b>{label}</b>{i < 3 && <ArrowRight className="step-arrow" size={16}/>}</div>)}
+        </div>
+
+        <section className="metrics" aria-label="Schedule metrics">
+          <article><span>Feasible appointments</span><div className="metric-value">{appointments.length - disrupted}<small> / {appointments.length}</small></div><p>{disrupted ? `${disrupted} student needs help` : 'All students can attend'}</p></article>
+          <article><span>Appointments recovered</span><div className="metric-value teal">{recovered}</div><p>{phase === 'committed' ? `${proposal?.cycleIds.length} slots exchanged` : 'Through a safe exchange'}</p></article>
+          <article><span>Extra slots added</span><div className="metric-value">{phase === 'committed' ? '0' : '—'}</div><p>{phase === 'committed' ? 'Same booked capacity' : 'Confirmed after recovery'}</p></article>
+          <article><span>Consent progress</span><div className="metric-value">{proposal ? approvedCount : '—'}{proposal && <small> / {proposal.cycleIds.length}</small>}</div><p>{phase === 'committed' ? 'Unanimous approval recorded' : 'No involuntary moves'}</p></article>
+        </section>
+        {error && <div className="notice error" role="alert"><AlertTriangle size={19}/>{error}</div>}
+        {busy && <div className="notice progress" role="status"><LoaderCircle size={19} className="spin"/>{busy}…</div>}
+
+        <div className="workspace">
+          <div className="left-col">
+            <section className="panel report">
+              <div className="panel-heading"><div className="icon-tile amber"><CloudFog size={23}/></div><div><h2>Report a travel delay</h2><p>Simulated fog disruption · 180 m visibility</p></div></div>
+              <div className="student-report"><div className="avatar amber">AS</div><div><strong>Aarav Sharma</strong><span>Document verification · 09:00 AM booking</span></div></div>
+              <div className="field-label">Earliest arrival (reported by student)</div>
+              <div className="delay-options" role="group" aria-label="Reported arrival time">
+                {delays.map(d => <button key={d.minutes} className={delay === d.minutes ? 'option selected' : 'option'} aria-pressed={delay === d.minutes} disabled={!!busy || phase !== 'ready'} onClick={() => setDelay(d.minutes)}><strong>{d.time}</strong><span>{d.label}</span></button>)}
+              </div>
+              {phase === 'ready' ? <button className="button primary full" disabled={!!busy} onClick={report}>Report fog delay <ArrowRight size={18}/></button> : <div className="notice compact"><CheckCircle2 size={18}/> Arrival reported: {arrival.time}</div>}
+            </section>
+
+            <section className="panel schedule">
+              <div className="section-heading"><div><h2>Morning schedule</h2><p>3 booked slots · 20 minutes each · one service desk</p></div><span className="pill">Fully booked</span></div>
+              <div className="schedule-list">
+                {[...appointments].sort((a,b) => a.slotTime.localeCompare(b.slotTime)).map(a => {
+                  const move = proposal?.edges.find(e => e.fromId === a.id)
+                  return <div className={`booking ${a.status}`} key={a.id}>
+                    <div className="slot-time">{a.slotTime.replace(' AM','')}<small>AM</small></div>
+                    <div className="booking-details"><div className="booking-name">{a.studentName} {a.status === 'recovered' && <CheckCircle2 size={15}/>}</div><p>{a.purpose}</p><div className="availability">Can attend: {a.availableSlots.join(' · ')}</div>{move && phase === 'committed' && <div className="moved-from">Previously {move.fromSlot}</div>}</div>
+                    <span className={`status ${a.status}`}>{a.status === 'delayed' ? 'Delayed' : a.status === 'rescheduled' ? 'Moved' : a.status === 'recovered' ? 'Recovered' : 'Booked'}</span>
+                  </div>
+                })}
+              </div>
+            </section>
+          </div>
+
+          <div className="right-col">
+            <section className="panel recovery">
+              <div className="section-heading"><div><h2>Recovery plan</h2><p>Find a feasible cycle without opening a new slot.</p></div><GitBranch size={22} className="subtle"/></div>
+              {phase === 'ready' && <div className="empty"><div className="empty-icon"><GitBranch size={33}/></div><h3>Ready for a disruption</h3><p>Report Aarav’s delayed arrival to start a recovery plan. Existing bookings are never moved without consent.</p></div>}
+              {phase === 'reported' && <div className="empty"><div className="empty-icon"><GitBranch size={33}/></div><h3>One appointment at risk</h3><p>Search the availability windows for a two- or three-person exchange.</p><button className="button primary" disabled={!!busy} onClick={recover}>Find safe exchange <ArrowRight size={17}/></button></div>}
+              {phase === 'unavailable' && <div className="empty"><div className="empty-icon warn"><AlertTriangle size={32}/></div><h3>No safe exchange found</h3><p>Aarav arrives after the last compatible slot. Keep existing bookings and refer him to the office for a new appointment.</p><div className="notice warning"><ShieldCheck size={18}/> No appointments modified.</div><button className="button secondary" onClick={clear} disabled={!!busy}>Try another arrival time</button></div>}
+              {proposal && <><div className={`plan-banner ${phase === 'committed' ? 'success' : phase === 'aborted' ? 'warning' : ''}`}><div><strong>{phase === 'committed' ? 'Recovery complete' : phase === 'aborted' ? 'Exchange cancelled safely' : `${proposal.cycleIds.length}-person exchange found`}</strong><span>{phase === 'committed' ? 'All moves saved together' : phase === 'aborted' ? 'A participant declined; bookings preserved' : `Recover ${proposal.recoveredCount} appointment · preserve all booked slots`}</span></div>{phase === 'committed' ? <CheckCircle2 size={23}/> : <ShieldCheck size={23}/>}</div>
+              <CycleGraph appointments={appointments} proposal={proposal}/>
+              <div className="plan-note">{proposal.cycleIds.length === 3 ? 'Why three? Aarav can take Kabir’s slot, but Kabir cannot take Aarav’s. Diya closes the loop.' : 'A direct swap is feasible for both participants.'}</div>
+              </>}
+              {phase === 'aborted' && <button className="button secondary full" onClick={clear} disabled={!!busy}>Start a new scenario</button>}
+            </section>
+            {proposal && (phase === 'review' || phase === 'committed' || phase === 'aborted') && <section className="panel consent">
+              <div className="section-heading"><div><h2>Student consent</h2><p>Open a student's private review link, or use the demo shortcuts.</p></div><span className="pill">{approvedCount}/{proposal.cycleIds.length} approved</span></div>
+              {phase === 'review' && awsMode && Object.keys(invitations).length > 0 && <div className="review-tools"><span>Separate student tabs · participant-scoped invites</span><button className="button secondary" disabled={!!busy} onClick={refreshConsent}>Refresh consent</button></div>}
+              <div className="consent-list">{proposal.edges.map(e => <div key={e.fromId} className="consent-row"><div><strong>{e.fromName}</strong><div className="swap-time">{e.fromSlot}<ArrowRight size={15}/><b>{e.targetSlot}</b></div>{phase === 'review' && studentLink(e.fromId) && proposal.consents[e.fromId] === 'pending' && <a className="student-link" href={studentLink(e.fromId)!} target="_blank" rel="noopener noreferrer">Open student review ↗</a>}</div>{phase === 'review' && proposal.consents[e.fromId] === 'pending' ? <div className="decisions"><button className="button reject" disabled={!!busy} onClick={() => decision(e.fromId, false)} aria-label={`Decline as ${e.fromName}`}>Decline</button><button className="button approve" disabled={!!busy} onClick={() => decision(e.fromId, true)} aria-label={`Approve as ${e.fromName}`}>Approve</button></div> : <span className={`status ${proposal.consents[e.fromId] === 'approved' ? 'recovered' : proposal.consents[e.fromId] === 'declined' ? 'delayed' : 'scheduled'}`}>{proposal.consents[e.fromId]}</span>}</div>)}</div>
+              {phase === 'review' && <p className="demo-shortcut">Approve / Decline buttons are administrator demo shortcuts.</p>}
+              {phase === 'review' && <button className="button primary full" disabled={!!busy || !allApproved} onClick={commit}>{allApproved ? <ShieldCheck size={18}/> : <LockKeyhole size={17}/>} {allApproved ? 'Commit atomic exchange' : 'Waiting for all students to approve'}</button>}
+              {phase === 'committed' && <div className="notice success"><CheckCircle2 size={20}/> {beforeDisrupted} disruption resolved. {proposal.cycleIds.length} moves completed. No extra slots.</div>}
+              {phase === 'aborted' && <div className="notice warning"><XCircle size={20}/> All original bookings preserved.</div>}
+            </section>}
+          </div>
+        </div>
+
+        {phase === 'committed' && proposal && <section className="panel receipt">
+          <div className="section-heading"><div><h2>Recovery receipt</h2><p>{awsMode ? 'Server-confirmed transaction · read back the saved records for independent verification.' : 'Browser simulation · no database transaction was performed.'}</p></div><ShieldCheck size={25} className="subtle"/></div>
+          <div className="receipt-details"><div><span>Proposal ID</span><code title={proposal.id}>{proposal.id.slice(0, 16)}…</code></div><div><span>Schedule revision</span><strong>{revision ?? 'Simulation'}</strong></div><div><span>Duplicate slot times</span><strong>{appointments.length - new Set(appointments.map(a => a.slotTime)).size}</strong></div><div><span>Saved-record verification</span><strong className={verified ? 'teal' : ''}>{verified ? 'Verified' : awsMode ? 'Not yet checked' : 'Not applicable'}</strong></div></div>
+          <div className="receipt-buttons">{awsMode && <button className="button primary" disabled={!!busy} onClick={verify}><Database size={17}/> {verified ? 'Verify again' : 'Verify saved schedule'}</button>}<button className="button secondary" onClick={download}><Download size={17}/> Download receipt</button></div>
+        </section>}
+
+        <section className="panel activity"><div className="section-heading"><div><h2>Activity & audit trail</h2><p>Events from this demo session</p></div><span className="pill">{awsMode ? 'Lambda + DynamoDB' : 'Browser only'}</span></div>
+          {events.length === 0 ? <p className="no-events">No changes yet. Report a delay to begin.</p> : <div className="event-list">{events.map((e,i) => <div key={i}><span className={`dot ${e.kind}`}/><time>{e.time}</time><span>{e.message}</span></div>)}</div>}
+        </section>
+        <footer>FogRotate · Winter Hacks 2026 · Synthetic student data · {awsMode ? 'AWS-backed demo' : 'Browser simulator'}</footer>
       </main>
     </div>
   )

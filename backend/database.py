@@ -125,6 +125,7 @@ class DynamoStore:
         self,
         schedule_id: str,
         proposal_id: str,
+        invitation_hashes: dict[str, str] | None = None,
     ) -> dict:
         schedule, revision = self.get_schedule(schedule_id)
 
@@ -143,6 +144,11 @@ class DynamoStore:
             "status": "pending",
             "proposal_json": json.dumps(asdict(proposal)),
             "decisions": {move.participant_id: "pending" for move in proposal.moves},
+            "invitation_hashes": {
+                move.participant_id: invitation_hashes[move.participant_id]
+                for move in proposal.moves
+                if invitation_hashes and move.participant_id in invitation_hashes
+            },
             "expires_at": expiry_timestamp(),
         }
 

@@ -93,7 +93,8 @@ export function findRecoveryCycle(
   const delayedIds = new Set(
     appointments.filter((a) => a.status === 'delayed').map((a) => a.id)
   )
-  const starts = delayedIds.size > 0 ? [...delayedIds] : appointments.map((a) => a.id)
+  if (delayedIds.size === 0) return null
+  const starts = [...delayedIds]
   const cycles: string[][] = []
 
   function dfs(origin: string, curr: string, path: string[]) {
@@ -117,7 +118,7 @@ export function findRecoveryCycle(
   cycles.sort((a, b) => {
     const aSaved = a.filter((id) => delayedIds.has(id)).length
     const bSaved = b.filter((id) => delayedIds.has(id)).length
-    return bSaved - aSaved || b.length - a.length
+    return bSaved - aSaved || a.length - b.length
   })
 
   const cycleIds = cycles[0]
@@ -169,8 +170,11 @@ export async function fetchLiveVisibility(): Promise<WeatherInfo> {
     if (!res.ok) throw new Error('weather fetch failed')
 
     const data = await res.json()
-    const visibilityMeters = Math.round(data.current?.visibility ?? 800)
-    const temperatureC = Math.round(data.current?.temperature_2m ?? 11)
+    if (!Number.isFinite(data.current?.visibility) || !Number.isFinite(data.current?.temperature_2m)) {
+      throw new Error('incomplete weather data')
+    }
+    const visibilityMeters = Math.round(data.current.visibility)
+    const temperatureC = Math.round(data.current.temperature_2m)
     const fogSeverity =
       visibilityMeters <= 500
         ? 'dense'
@@ -297,9 +301,13 @@ async function readError(res: Response, fallback: string): Promise<string> {
   }
 }
 
-export async function startAwsDemoSession(baseUrl: string): Promise<AwsSessionData> {
+export async function startAwsDemoSession(baseUrl: string, delayMinutes = 40): Promise<AwsSessionData> {
   const url = baseUrl.replace(/\/$/, '')
-  const res = await fetch(`${url}/api/v1/demo/sessions`, { method: 'POST' })
+  const res = await fetch(`${url}/api/v1/demo/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ arrival_delay_minutes: delayMinutes }),
+  })
   if (!res.ok) throw new Error(await readError(res, 'Could not start AWS session'))
 
   const data = await res.json()
@@ -331,7 +339,7 @@ export async function createAwsProposal(
   if (!res.ok) throw new Error(await readError(res, 'Could not create proposal'))
 
   const data = await res.json()
-  return mapRemoteProposal(data.proposal, data.decisions, data.status)
+  return { ...mapRemoteProposal(data.proposal, data.decisions, data.status), invitations: data.invitations ?? {} }
 }
 
 export async function sendAwsDecision(
@@ -365,7 +373,7 @@ export async function commitAwsExchange(
   token: string,
   proposalId: string,
   recoveredIds: string[]
-): Promise<{ appointments: Appointment[]; proposal: ExchangeProposal }> {
+): Promise<{ appointments: Appointment[]; proposal: ExchangeProposal; revision: number }> {
   const url = baseUrl.replace(/\/$/, '')
   const res = await fetch(`${url}/api/v1/demo/commit`, {
     method: 'POST',
@@ -385,5 +393,67 @@ export async function commitAwsExchange(
   )
   const { appointments } = mapSchedule(data.schedule.appointments, recoveredIds, proposal.cycleIds)
 
-  return { appointments, proposal }
+  return { appointments, proposal, revision: data.revision }
+}
+
+export async function verifyAwsExchange(
+  baseUrl: string,
+  token: string,
+  proposalId: string
+): Promise<{ appointments: Appointment[]; proposal: ExchangeProposal; revision: number }> {
+  const url = baseUrl.replace(/\/$/, '')
+  const options = { headers: { Authorization: `Bearer ${token}` } }
+  const [sessionResponse, proposalResponse] = await Promise.all([
+    fetch(`${url}/api/v1/demo/session`, options),
+    fetch(`${url}/api/v1/demo/proposal?proposal_id=${encodeURIComponent(proposalId)}`, options),
+  ])
+  if (!sessionResponse.ok) throw new Error(await readError(sessionResponse, 'Could not read saved schedule'))
+  if (!proposalResponse.ok) throw new Error(await readError(proposalResponse, 'Could not read saved proposal'))
+  const session = await sessionResponse.json()
+  const record = await proposalResponse.json()
+  return {
+    appointments: mapSchedule(session.schedule.appointments).appointments,
+    proposal: mapRemoteProposal(record.proposal, record.decisions, record.status),
+    revision: session.revision,
+  }
+}
+
+export async function fetchAwsProposal(baseUrl: string, token: string, proposalId: string): Promise<ExchangeProposal> {
+  const url = baseUrl.replace(/\/$/, '')
+  const res = await fetch(`${url}/api/v1/demo/proposal?proposal_id=${encodeURIComponent(proposalId)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  if (!res.ok) throw new Error(await readError(res, 'Could not refresh consent'))
+  const data = await res.json()
+  return mapRemoteProposal(data.proposal, data.decisions, data.status)
+}
+
+export interface StudentReviewData {
+  studentName: string
+  fromSlot: string
+  targetSlot: string
+  decision: 'pending' | 'approved' | 'rejected'
+  status: 'pending' | 'approved' | 'rejected' | 'committed'
+}
+
+export async function getStudentReview(
+  baseUrl: string,
+  invite: string,
+  decision?: 'approved' | 'rejected'
+): Promise<StudentReviewData> {
+  const url = baseUrl.replace(/\/$/, '')
+  const res = await fetch(`${url}/api/v1/demo/review`, {
+    method: decision ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${invite}`, 'Content-Type': 'application/json' },
+    ...(decision ? { body: JSON.stringify({ decision }) } : {}),
+  })
+  if (!res.ok) throw new Error(await readError(res, 'Student invitation unavailable'))
+  const data = await res.json()
+  return {
+    studentName: DEMO_PROFILES[data.participant_id]?.name ?? data.participant_id,
+    fromSlot: formatSlotTime(data.from_start),
+    targetSlot: formatSlotTime(data.to_start),
+    decision: data.decision,
+    status: data.proposal_status,
+  }
 }

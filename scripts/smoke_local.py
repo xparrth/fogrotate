@@ -1,4 +1,5 @@
-"""Exercise the live local HTTP API without real AWS credentials."""
+"""Exercise the live SAM HTTP API without real AWS credentials."""
+
 import json
 import urllib.error
 import urllib.request
@@ -26,30 +27,58 @@ def call(method, path, expected, token=None, body=None):
     return result
 
 
-def run():
-    health = call("GET", "/api/v1/health", 200)
-    assert health["status"] == "healthy"
-    session = call("POST", "/api/v1/demo/sessions", 201)
-    token = session["session_token"]
-    proposal = session["recommendations"][0]
-    pid = proposal["proposal_id"]
-    assert session["disrupted_count"] == 1
-    assert len(proposal["moves"]) == 3
-    call("POST", "/api/v1/demo/proposals", 201, token, {"proposal_id": pid})
+def session(delay):
+    return call("POST", "/api/v1/demo/sessions", 201, body={"arrival_delay_minutes": delay})
 
+
+def recovery(delay, size):
+    started = session(delay)
+    token = started["session_token"]
+    proposal = started["recommendations"][0]
+    pid = proposal["proposal_id"]
+    assert started["disrupted_count"] == 1
+    assert len(proposal["moves"]) == size
+    created = call("POST", "/api/v1/demo/proposals", 201, token, {"proposal_id": pid})
+    invites = created["invitations"]
+    assert len(invites) == size
     call("POST", "/api/v1/demo/commit", 409, token, {"proposal_id": pid})
-    for move in proposal["moves"]:
-        call("POST", "/api/v1/demo/decisions", 200, token, {
-            "proposal_id": pid,
-            "participant_id": move["participant_id"],
-            "decision": "approved",
-        })
+    for participant, invite in invites.items():
+        view = call("GET", "/api/v1/demo/review", 200, invite)
+        assert view["participant_id"] == participant
+        call("GET", "/api/v1/demo/session", 401, invite)
+        call("POST", "/api/v1/demo/review", 200, invite, {"decision": "approved"})
+
     final = call("POST", "/api/v1/demo/commit", 200, token, {"proposal_id": pid})
     assert final["disrupted_count"] == 0
     assert final["exchange"]["status"] == "committed"
-    slots = [a["slot"]["slot_id"] for a in final["schedule"]["appointments"]]
-    assert len(set(slots)) == len(slots)
-    print("PASS: health, 3-way recovery, premature commit blocked, approvals, atomic commit, no duplicate slots")
+    saved = call("GET", "/api/v1/demo/session", 200, token)
+    record = call("GET", f"/api/v1/demo/proposal?proposal_id={pid}", 200, token)
+    assert record["status"] == "committed"
+    assert saved["revision"] == final["revision"] == 1
+    assert saved["schedule"] == final["schedule"]
+    before = [a["slot"]["slot_id"] for a in started["schedule"]["appointments"]]
+    after = [a["slot"]["slot_id"] for a in saved["schedule"]["appointments"]]
+    assert len(set(after)) == len(after)
+    assert sorted(before) == sorted(after)
+
+
+def run():
+    assert call("GET", "/api/v1/health", 200)["status"] == "healthy"
+    recovery(40, 3)
+    recovery(20, 2)
+    no_solution = session(60)
+    assert no_solution["disrupted_count"] == 1
+    assert no_solution["recommendations"] == []
+    rejected = session(40)
+    token = rejected["session_token"]
+    pid = rejected["recommendations"][0]["proposal_id"]
+    proposal = call("POST", "/api/v1/demo/proposals", 201, token, {"proposal_id": pid})
+    invite = next(iter(proposal["invitations"].values()))
+    call("POST", "/api/v1/demo/review", 200, invite, {"decision": "rejected"})
+    call("POST", "/api/v1/demo/commit", 409, token, {"proposal_id": pid})
+    saved = call("GET", "/api/v1/demo/session", 200, token)
+    assert saved["schedule"] == rejected["schedule"]
+    print("PASS: 2/3-way recovery, scoped consent, blocked premature/rejected commit, no solution, read-back, unique slots")
 
 
 if __name__ == "__main__":
