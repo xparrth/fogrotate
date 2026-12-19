@@ -1,0 +1,179 @@
+
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+
+Description: FogRotate appointment recovery backend
+
+Parameters:
+  FrontendOrigin:
+    Type: String
+    Default: 'http://localhost:5173'
+
+Resources:
+
+  FogRotateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  ApiAccessLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 7
+
+  FogRotateApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref FrontendOrigin
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 5
+        ThrottlingRateLimit: 2
+
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogs.Arn
+        Format: >-
+          {"requestId":"$context.requestId",
+          "routeKey":"$context.routeKey",
+          "status":"$context.status",
+          "responseLatency":"$context.responseLatency"}
+
+  RecoveryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .build/lambda/
+      Handler: backend.handler.lambda_handler
+      Runtime: python3.12
+
+      Architectures:
+        - x86_64
+
+      MemorySize: 256
+      Timeout: 15
+
+      Environment:
+        Variables:
+          FOGROTATE_TABLE: !Ref FogRotateTable
+
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:ConditionCheckItem
+              Resource: !GetAtt FogRotateTable.Arn
+
+      Events:
+
+        Health:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/health
+            Method: GET
+            PayloadFormatVersion: '2.0'
+
+        Recommendations:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/recommendations
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+        CreateSession:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/sessions
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+        GetSession:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/session
+            Method: GET
+            PayloadFormatVersion: '2.0'
+
+        CreateProposal:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/proposals
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+        GetProposal:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/proposal
+            Method: GET
+            PayloadFormatVersion: '2.0'
+
+        RecordDecision:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/decisions
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+        CommitExchange:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/commit
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+  RecoveryFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${RecoveryFunction}'
+      RetentionInDays: 7
+
+Outputs:
+
+  ApiUrl:
+    Description: FogRotate API base URL
+    Value: !Sub 'https://${FogRotateApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+
+  TableName:
+    Description: DynamoDB table name
+    Value: !Ref FogRotateTable
+
+  FunctionName:
+    Description: Lambda function name
+    Value: !Ref RecoveryFunction

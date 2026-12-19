@@ -1,0 +1,323 @@
+import json
+from dataclasses import asdict
+from datetime import UTC, datetime
+
+from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
+from botocore.exceptions import ClientError
+
+from backend.matching_engine import recommend_exchanges
+from backend.models import Schedule
+
+
+class ConflictError(Exception):
+    pass
+
+
+class RecordNotFoundError(Exception):
+    pass
+
+
+serializer = TypeSerializer()
+deserializer = TypeDeserializer()
+
+
+def encode(item: dict) -> dict:
+    return {key: serializer.serialize(value) for key, value in item.items()}
+
+
+def decode(item: dict) -> dict:
+    return {key: deserializer.deserialize(value) for key, value in item.items()}
+
+
+def expiry_timestamp() -> int:
+    return int(datetime.now(UTC).timestamp()) + 86400
+
+
+class DynamoStore:
+    def __init__(self, client, table_name: str):
+        self.client = client
+        self.table_name = table_name
+
+    @staticmethod
+    def key(schedule_id: str, sort_key: str) -> dict:
+        return {
+            "pk": f"SCHEDULE#{schedule_id}",
+            "sk": sort_key,
+        }
+
+    def read(self, key: dict) -> dict:
+        result = self.client.get_item(
+            TableName=self.table_name,
+            Key=encode(key),
+            ConsistentRead=True,
+        )
+
+        if "Item" not in result:
+            raise RecordNotFoundError("Record not found")
+
+        item = decode(result["Item"])
+
+        expires_at = item.get("expires_at")
+
+        if expires_at is not None and int(expires_at) <= int(
+            datetime.now(UTC).timestamp()
+        ):
+            raise RecordNotFoundError("Session has expired")
+
+        return item
+
+    def conditional_put(self, item: dict, **conditions) -> None:
+        try:
+            self.client.put_item(
+                TableName=self.table_name,
+                Item=encode(item),
+                **conditions,
+            )
+        except ClientError as exc:
+            code = exc.response["Error"]["Code"]
+
+            if code == "ConditionalCheckFailedException":
+                raise ConflictError("Record changed or already exists") from exc
+
+            raise
+
+    def transaction(self, operations: list[dict]) -> None:
+        try:
+            self.client.transact_write_items(TransactItems=operations)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "TransactionCanceledException":
+                raise ConflictError("Transaction cancelled; retry or reload") from exc
+
+            raise
+
+    def create_schedule(self, schedule: Schedule) -> None:
+        document = schedule.model_dump_json()
+
+        if len(schedule.appointments) > 30:
+            raise ValueError("Schedule exceeds appointment limit")
+
+        if len(document.encode("utf-8")) > 64 * 1024:
+            raise ValueError("Schedule exceeds size limit")
+
+        item = {
+            **self.key(schedule.schedule_id, "META"),
+            "revision": 0,
+            "document": document,
+            "expires_at": expiry_timestamp(),
+        }
+
+        self.conditional_put(
+            item,
+            ConditionExpression="attribute_not_exists(pk)",
+        )
+
+    def get_schedule(self, schedule_id: str) -> tuple[Schedule, int]:
+        item = self.read(self.key(schedule_id, "META"))
+
+        schedule = Schedule.model_validate_json(item["document"])
+
+        return schedule, int(item["revision"])
+
+    def get_proposal(self, schedule_id: str, proposal_id: str) -> dict:
+        return self.read(self.key(schedule_id, f"PROPOSAL#{proposal_id}"))
+
+    def create_proposal(
+        self,
+        schedule_id: str,
+        proposal_id: str,
+    ) -> dict:
+        schedule, revision = self.get_schedule(schedule_id)
+
+        proposal = next(
+            (p for p in recommend_exchanges(schedule) if p.proposal_id == proposal_id),
+            None,
+        )
+
+        if proposal is None:
+            raise ConflictError("Proposal is no longer valid")
+
+        item = {
+            **self.key(schedule_id, f"PROPOSAL#{proposal_id}"),
+            "revision": 0,
+            "schedule_revision": revision,
+            "status": "pending",
+            "proposal_json": json.dumps(asdict(proposal)),
+            "decisions": {move.participant_id: "pending" for move in proposal.moves},
+            "expires_at": expiry_timestamp(),
+        }
+
+        self.transaction(
+            [
+                {
+                    "ConditionCheck": {
+                        "TableName": self.table_name,
+                        "Key": encode(self.key(schedule_id, "META")),
+                        "ConditionExpression": "#rev = :expected",
+                        "ExpressionAttributeNames": {"#rev": "revision"},
+                        "ExpressionAttributeValues": encode({":expected": revision}),
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": self.table_name,
+                        "Item": encode(item),
+                        "ConditionExpression": "attribute_not_exists(pk)",
+                    }
+                },
+            ]
+        )
+
+        return item
+
+    def record_decision(
+        self,
+        schedule_id: str,
+        proposal_id: str,
+        participant_id: str,
+        decision: str,
+    ) -> dict:
+        if decision not in ("approved", "rejected"):
+            raise ValueError("Invalid decision")
+
+        item = self.get_proposal(schedule_id, proposal_id)
+        revision = int(item["revision"])
+
+        if participant_id not in item["decisions"]:
+            raise ValueError("Participant is not part of this proposal")
+
+        previous = item["decisions"][participant_id]
+
+        if previous == decision:
+            return item
+
+        if item["status"] != "pending" or previous != "pending":
+            raise ConflictError("Decision can no longer be changed")
+
+        item["decisions"][participant_id] = decision
+
+        decisions = item["decisions"].values()
+
+        if "rejected" in decisions:
+            item["status"] = "rejected"
+        elif all(value == "approved" for value in decisions):
+            item["status"] = "approved"
+
+        item["revision"] = revision + 1
+
+        self.conditional_put(
+            item,
+            ConditionExpression="#rev = :expected",
+            ExpressionAttributeNames={"#rev": "revision"},
+            ExpressionAttributeValues=encode({":expected": revision}),
+        )
+
+        return item
+
+    def commit_exchange(
+        self,
+        schedule_id: str,
+        proposal_id: str,
+        now: datetime | None = None,
+    ) -> Schedule:
+        now = now if now is not None else datetime.now(UTC)
+
+        if now.utcoffset() is None:
+            raise ValueError("Current time must be timezone-aware")
+
+        item = self.get_proposal(schedule_id, proposal_id)
+
+        if item["status"] != "approved":
+            raise ConflictError("All participants must approve")
+
+        if not all(value == "approved" for value in item["decisions"].values()):
+            raise ConflictError("Incomplete approval")
+
+        schedule, revision = self.get_schedule(schedule_id)
+
+        if revision != int(item["schedule_revision"]):
+            raise ConflictError("Schedule has changed")
+
+        proposal = next(
+            (p for p in recommend_exchanges(schedule) if p.proposal_id == proposal_id),
+            None,
+        )
+
+        if proposal is None:
+            raise ConflictError("Exchange is no longer feasible")
+
+        expected_participants = {move.participant_id for move in proposal.moves}
+
+        if set(item["decisions"]) != expected_participants:
+            raise ConflictError("Approval participants do not match")
+
+        original_appointments = {a.appointment_id: a for a in schedule.appointments}
+
+        original_slots = {a.slot.slot_id: a.slot for a in schedule.appointments}
+
+        for move in proposal.moves:
+            source = original_appointments[move.appointment_id]
+            target = original_slots[move.to_slot_id]
+
+            if source.slot.starts_at <= now or target.starts_at <= now:
+                raise ConflictError("An appointment has already started")
+
+        updated = schedule.model_copy(deep=True)
+
+        moves = {move.appointment_id: move for move in proposal.moves}
+
+        for appointment in updated.appointments:
+            move = moves.get(appointment.appointment_id)
+
+            if move is not None:
+                appointment.slot = original_slots[move.to_slot_id]
+                appointment.version += 1
+
+        updated = Schedule.model_validate(updated.model_dump())
+
+        updated_schedule = {
+            **self.key(schedule_id, "META"),
+            "revision": revision + 1,
+            "document": updated.model_dump_json(),
+            "expires_at": expiry_timestamp(),
+        }
+
+        proposal_revision = int(item["revision"])
+
+        item["status"] = "committed"
+        item["revision"] = proposal_revision + 1
+        item["committed_at"] = now.isoformat()
+
+        self.transaction(
+            [
+                {
+                    "Put": {
+                        "TableName": self.table_name,
+                        "Item": encode(updated_schedule),
+                        "ConditionExpression": "#rev = :expected",
+                        "ExpressionAttributeNames": {"#rev": "revision"},
+                        "ExpressionAttributeValues": encode({":expected": revision}),
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": self.table_name,
+                        "Item": encode(item),
+                        "ConditionExpression": (
+                            "#rev = :expected AND #state = :approved"
+                        ),
+                        "ExpressionAttributeNames": {
+                            "#rev": "revision",
+                            "#state": "status",
+                        },
+                        "ExpressionAttributeValues": encode(
+                            {
+                                ":expected": proposal_revision,
+                                ":approved": "approved",
+                            }
+                        ),
+                    }
+                },
+            ]
+        )
+
+        return updated
