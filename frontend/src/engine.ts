@@ -1,84 +1,150 @@
-import type { Appointment, CycleEdge, ExchangeProposal, WeatherInfo } from './types'
+import type {
+  Appointment,
+  ConsentState,
+  CycleEdge,
+  ExchangeProposal,
+  WeatherInfo,
+} from './types'
 
+interface RawSlot {
+  slot_id: string
+  starts_at: string
+  duration_minutes: number
+}
+
+interface RawAppointment {
+  appointment_id: string
+  participant_id: string
+  slot: RawSlot
+  earliest_start: string
+  latest_start: string
+}
+
+interface RawMove {
+  appointment_id: string
+  participant_id: string
+  from_slot_id: string
+  to_slot_id: string
+  from_start: string
+  to_start: string
+}
+
+interface RawProposal {
+  proposal_id: string
+  cycle: string[]
+  moves: RawMove[]
+  recovered_count: number
+}
+
+export interface AwsSessionData {
+  token: string
+  appointments: Appointment[]
+  rawProposalId: string | null
+  participantByAppt: Record<string, string>
+}
+
+const DEMO_PROFILES: Record<string, { name: string; roll: string; purpose: string }> = {
+  P1: { name: 'Aarav Sharma', roll: '2025IMG014', purpose: 'Document Verification' },
+  P2: { name: 'Diya Nair', roll: '2025BEE029', purpose: 'Scholarship Clearance' },
+  P3: { name: 'Kabir Verma', roll: '2025BMS041', purpose: 'Transcript Attestation' },
+}
+
+function formatSlotTime(iso: string): string {
+  return new Date(iso)
+    .toLocaleTimeString('en-IN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: 'Asia/Kolkata',
+    })
+    .toUpperCase()
+}
+
+function listWindowSlots(startIso: string, endIso: string, stepMins: number): string[] {
+  const slots: string[] = []
+  let cur = new Date(startIso).getTime()
+  const end = new Date(endIso).getTime()
+  const stepMs = Math.max(stepMins, 5) * 60_000
+
+  while (cur <= end && slots.length < 12) {
+    slots.push(formatSlotTime(new Date(cur).toISOString()))
+    cur += stepMs
+  }
+  return slots
+}
 
 export function findRecoveryCycle(
   appointments: Appointment[],
-  maxCycleLength = 3
+  maxLen = 3
 ): ExchangeProposal | null {
   const byId = new Map(appointments.map((a) => [a.id, a]))
   const adj = new Map<string, string[]>()
 
   for (const a of appointments) {
-    const targets: string[] = []
+    const next: string[] = []
     for (const b of appointments) {
-      if (a.id === b.id) continue
-      if (a.availableSlots.includes(b.slotTime)) {
-        targets.push(b.id)
+      if (a.id !== b.id && a.availableSlots.includes(b.slotTime)) {
+        next.push(b.id)
       }
     }
-    adj.set(a.id, targets)
+    adj.set(a.id, next)
   }
 
-  const delayedIds = appointments
-    .filter((a) => a.status === 'delayed')
-    .map((a) => a.id)
+  const delayedIds = new Set(
+    appointments.filter((a) => a.status === 'delayed').map((a) => a.id)
+  )
+  const starts = delayedIds.size > 0 ? [...delayedIds] : appointments.map((a) => a.id)
+  const cycles: string[][] = []
 
-  const candidates: string[][] = []
-
-  function dfs(start: string, current: string, path: string[]) {
-    const neighbors = adj.get(current) || []
-    for (const next of neighbors) {
-      if (next === start && path.length >= 2) {
-        candidates.push([...path])
+  function dfs(origin: string, curr: string, path: string[]) {
+    for (const nxt of adj.get(curr) ?? []) {
+      if (nxt === origin && path.length >= 2) {
+        cycles.push([...path])
         continue
       }
-      if (path.length < maxCycleLength && !path.includes(next)) {
-        dfs(start, next, [...path, next])
+      if (path.length < maxLen && !path.includes(nxt)) {
+        dfs(origin, nxt, [...path, nxt])
       }
     }
   }
 
-  const startNodes = delayedIds.length > 0 ? delayedIds : appointments.map((a) => a.id)
-  for (const start of startNodes) {
-    dfs(start, start, [start])
+  for (const s of starts) {
+    dfs(s, s, [s])
   }
 
-  if (candidates.length === 0) return null
+  if (cycles.length === 0) return null
 
-  candidates.sort((a, b) => {
-    const aDelayed = a.filter((id) => byId.get(id)?.status === 'delayed').length
-    const bDelayed = b.filter((id) => byId.get(id)?.status === 'delayed').length
-    if (bDelayed !== aDelayed) return bDelayed - aDelayed
-    return b.length - a.length
+  cycles.sort((a, b) => {
+    const aSaved = a.filter((id) => delayedIds.has(id)).length
+    const bSaved = b.filter((id) => delayedIds.has(id)).length
+    return bSaved - aSaved || b.length - a.length
   })
 
-  const best = candidates[0]
-  const edges: CycleEdge[] = best.map((fromId, idx) => {
-    const toId = best[(idx + 1) % best.length]
-    const fromApt = byId.get(fromId)!
-    const toApt = byId.get(toId)!
+  const cycleIds = cycles[0]
+  const edges: CycleEdge[] = cycleIds.map((fromId, i) => {
+    const toId = cycleIds[(i + 1) % cycleIds.length]
+    const from = byId.get(fromId)!
+    const to = byId.get(toId)!
     return {
       fromId,
       toId,
-      fromName: fromApt.studentName,
-      toName: toApt.studentName,
-      fromSlot: fromApt.slotTime,
-      targetSlot: toApt.slotTime,
+      fromName: from.studentName,
+      toName: to.studentName,
+      fromSlot: from.slotTime,
+      targetSlot: to.slotTime,
     }
   })
 
-  const consents: Record<string, 'pending'> = {}
-  for (const id of best) {
-    consents[id] = 'pending'
-  }
+  const consents: Record<string, ConsentState> = {}
+  for (const id of cycleIds) consents[id] = 'pending'
 
   return {
-    id: `prop-${Math.random().toString(36).slice(2, 8)}`,
-    cycleIds: best,
+    id: `prop-${Date.now().toString(36)}`,
+    cycleIds,
     edges,
     consents,
-    recoveredCount: best.length,
-    createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+    recoveredCount: cycleIds.filter((id) => delayedIds.has(id)).length,
+    createdAt: new Date().toLocaleTimeString(),
     status: 'pending',
   }
 }
@@ -87,73 +153,234 @@ export function applyAtomicExchange(
   appointments: Appointment[],
   proposal: ExchangeProposal
 ): Appointment[] {
-  const newSlotById = new Map<string, string>()
-  for (const edge of proposal.edges) {
-    newSlotById.set(edge.fromId, edge.targetSlot)
-  }
+  const nextSlotById = new Map(proposal.edges.map((e) => [e.fromId, e.targetSlot]))
+  return appointments.map((a) => {
+    const nextSlot = nextSlotById.get(a.id)
+    if (!nextSlot) return a
+    return { ...a, slotTime: nextSlot, status: 'recovered', delayReason: undefined }
+  })
+}
 
-  return appointments.map((apt) => {
-    const updatedSlot = newSlotById.get(apt.id)
-    if (!updatedSlot) return apt
+export async function fetchLiveVisibility(): Promise<WeatherInfo> {
+  try {
+    const url =
+      'https://api.open-meteo.com/v1/forecast?latitude=28.6139&longitude=77.2090&current=temperature_2m,visibility'
+    const res = await fetch(url)
+    if (!res.ok) throw new Error('weather fetch failed')
+
+    const data = await res.json()
+    const visibilityMeters = Math.round(data.current?.visibility ?? 800)
+    const temperatureC = Math.round(data.current?.temperature_2m ?? 11)
+    const fogSeverity =
+      visibilityMeters <= 500
+        ? 'dense'
+        : visibilityMeters <= 1500
+          ? 'moderate'
+          : 'clear'
+
     return {
-      ...apt,
-      slotTime: updatedSlot,
-      status: 'recovered',
-      delayReason: undefined,
+      city: 'Delhi NCR',
+      visibilityMeters,
+      temperatureC,
+      fogSeverity,
+      updatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      source: 'open-meteo',
+    }
+  } catch {
+    return {
+      city: 'Delhi NCR',
+      visibilityMeters: 420,
+      temperatureC: 9,
+      fogSeverity: 'dense',
+      updatedAt: 'Fallback',
+      source: 'simulated',
+    }
+  }
+}
+
+function mapSchedule(rawList: RawAppointment[], recoveredIds: string[] = []) {
+  const recoveredSet = new Set(recoveredIds)
+  const participantByAppt: Record<string, string> = {}
+
+  const appointments: Appointment[] = rawList.map((a) => {
+    participantByAppt[a.appointment_id] = a.participant_id
+    const profile = DEMO_PROFILES[a.participant_id]
+    const slotTime = formatSlotTime(a.slot.starts_at)
+    const availableSlots = listWindowSlots(
+      a.earliest_start,
+      a.latest_start,
+      a.slot.duration_minutes
+    )
+
+    const startMs = new Date(a.slot.starts_at).getTime()
+    const isDelayed =
+      startMs < new Date(a.earliest_start).getTime() ||
+      startMs > new Date(a.latest_start).getTime()
+
+    const status = recoveredSet.has(a.appointment_id)
+      ? 'recovered'
+      : isDelayed
+        ? 'delayed'
+        : 'scheduled'
+
+    return {
+      id: a.appointment_id,
+      studentName: profile?.name ?? a.participant_id,
+      rollNumber: profile?.roll ?? a.participant_id,
+      purpose: profile?.purpose ?? 'Verification Desk',
+      slotTime,
+      availableSlots,
+      status,
+      delayReason: isDelayed ? 'Fog delay reported in AWS DynamoDB session' : undefined,
     }
   })
+
+  return { appointments, participantByAppt }
 }
 
-export async function fetchLiveVisibility(
-  city = 'Delhi NCR',
-  lat = 28.6139,
-  lon = 77.209
-): Promise<WeatherInfo> {
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,visibility`
-  const res = await fetch(url)
-  if (!res.ok) throw new Error('Weather fetch failed')
-  const data = await res.json()
-  const visibilityMeters = Math.round(data.current?.visibility ?? 450)
-  const temperatureC = Math.round(data.current?.temperature_2m ?? 9)
+function mapRemoteProposal(
+  raw: RawProposal,
+  decisions?: Record<string, string>,
+  backendStatus?: string
+): ExchangeProposal {
+  const byFromSlot = new Map(raw.moves.map((m) => [m.from_slot_id, m]))
 
-  let fogSeverity: WeatherInfo['fogSeverity'] = 'clear'
-  if (visibilityMeters <= 500) fogSeverity = 'dense'
-  else if (visibilityMeters <= 1500) fogSeverity = 'moderate'
+  const edges: CycleEdge[] = raw.moves.map((m, i) => {
+    const target = byFromSlot.get(m.to_slot_id) ?? raw.moves[(i + 1) % raw.moves.length]
+    const fromProfile = DEMO_PROFILES[m.participant_id]
+    const toProfile = DEMO_PROFILES[target.participant_id]
+
+    return {
+      fromId: m.appointment_id,
+      toId: target.appointment_id,
+      fromName: fromProfile?.name ?? m.participant_id,
+      toName: toProfile?.name ?? target.participant_id,
+      fromSlot: formatSlotTime(m.from_start),
+      targetSlot: formatSlotTime(m.to_start),
+    }
+  })
+
+  const consents: Record<string, ConsentState> = {}
+  for (const m of raw.moves) {
+    const d = decisions?.[m.participant_id]
+    consents[m.appointment_id] =
+      d === 'approved' ? 'approved' : d === 'rejected' ? 'declined' : 'pending'
+  }
+
+  const status =
+    backendStatus === 'committed'
+      ? 'committed'
+      : backendStatus === 'rejected'
+        ? 'aborted'
+        : 'pending'
 
   return {
-    city,
-    visibilityMeters,
-    temperatureC,
-    fogSeverity,
-    updatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    source: 'open-meteo',
+    id: raw.proposal_id,
+    cycleIds: raw.cycle.length > 0 ? raw.cycle : edges.map((e) => e.fromId),
+    edges,
+    consents,
+    recoveredCount: raw.recovered_count,
+    createdAt: new Date().toLocaleTimeString(),
+    status,
   }
 }
 
-export async function requestRemoteProposal(
-  apiBaseUrl: string,
-  appointments: Appointment[]
-): Promise<ExchangeProposal | null> {
-  const res = await fetch(`${apiBaseUrl.replace(/\/$/, '')}/proposals/recover`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ appointments }),
-  })
-  if (!res.ok) throw new Error('Backend recovery request failed')
-  const data = await res.json()
-  return data.proposal ?? null
+async function readError(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = await res.json()
+    return body?.error?.message ?? `${fallback} (${res.status})`
+  } catch {
+    return `${fallback} (${res.status})`
+  }
 }
 
-export async function commitRemoteProposal(
-  apiBaseUrl: string,
-  proposalId: string,
-  proposal: ExchangeProposal
-): Promise<{ txId: string }> {
-  const res = await fetch(`${apiBaseUrl.replace(/\/$/, '')}/proposals/${proposalId}/commit`, {
+export async function startAwsDemoSession(baseUrl: string): Promise<AwsSessionData> {
+  const url = baseUrl.replace(/\/$/, '')
+  const res = await fetch(`${url}/api/v1/demo/sessions`, { method: 'POST' })
+  if (!res.ok) throw new Error(await readError(res, 'Could not start AWS session'))
+
+  const data = await res.json()
+  const { appointments, participantByAppt } = mapSchedule(data.schedule.appointments)
+  const topRec = data.recommendations?.[0] ?? null
+
+  return {
+    token: data.session_token,
+    appointments,
+    rawProposalId: topRec?.proposal_id ?? null,
+    participantByAppt,
+  }
+}
+
+export async function createAwsProposal(
+  baseUrl: string,
+  token: string,
+  proposalId: string
+): Promise<ExchangeProposal> {
+  const url = baseUrl.replace(/\/$/, '')
+  const res = await fetch(`${url}/api/v1/demo/proposals`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ proposal }),
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ proposal_id: proposalId }),
   })
-  if (!res.ok) throw new Error('Backend atomic commit failed')
-  return res.json()
+  if (!res.ok) throw new Error(await readError(res, 'Could not create proposal'))
+
+  const data = await res.json()
+  return mapRemoteProposal(data.proposal, data.decisions, data.status)
+}
+
+export async function sendAwsDecision(
+  baseUrl: string,
+  token: string,
+  proposalId: string,
+  participantId: string,
+  decision: 'approved' | 'rejected'
+): Promise<ExchangeProposal> {
+  const url = baseUrl.replace(/\/$/, '')
+  const res = await fetch(`${url}/api/v1/demo/decisions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      proposal_id: proposalId,
+      participant_id: participantId,
+      decision,
+    }),
+  })
+  if (!res.ok) throw new Error(await readError(res, 'Decision update failed'))
+
+  const data = await res.json()
+  return mapRemoteProposal(data.proposal, data.decisions, data.status)
+}
+
+export async function commitAwsExchange(
+  baseUrl: string,
+  token: string,
+  proposalId: string,
+  recoveredIds: string[]
+): Promise<{ appointments: Appointment[]; proposal: ExchangeProposal }> {
+  const url = baseUrl.replace(/\/$/, '')
+  const res = await fetch(`${url}/api/v1/demo/commit`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ proposal_id: proposalId }),
+  })
+  if (!res.ok) throw new Error(await readError(res, 'Atomic commit failed'))
+
+  const data = await res.json()
+  const { appointments } = mapSchedule(data.schedule.appointments, recoveredIds)
+  const proposal = mapRemoteProposal(
+    data.exchange.proposal,
+    data.exchange.decisions,
+    'committed'
+  )
+
+  return { appointments, proposal }
 }

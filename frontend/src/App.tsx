@@ -15,10 +15,12 @@ import {
 import { CycleGraph } from './components/CycleGraph'
 import {
   applyAtomicExchange,
-  commitRemoteProposal,
+  commitAwsExchange,
+  createAwsProposal,
   fetchLiveVisibility,
   findRecoveryCycle,
-  requestRemoteProposal,
+  sendAwsDecision,
+  startAwsDemoSession,
 } from './engine'
 import { ALL_SLOTS, INITIAL_APPOINTMENTS } from './types'
 import type {
@@ -34,6 +36,8 @@ export default function App() {
   const [proposal, setProposal] = useState<ExchangeProposal | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [apiBaseUrl, setApiBaseUrl] = useState('')
+  const [awsToken, setAwsToken] = useState<string | null>(null)
+  const [participantMap, setParticipantMap] = useState<Record<string, string>>({})
   const [showApiConfig, setShowApiConfig] = useState(false)
   const [busy, setBusy] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -48,7 +52,11 @@ export default function App() {
   const [logs, setLogs] = useState<TransactionLog[]>([
     {
       id: 'log-init',
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      timestamp: new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
       type: 'WEATHER',
       message: 'Winter fog monitor initialized for Delhi NCR.',
     },
@@ -58,7 +66,11 @@ export default function App() {
     setLogs((prev) => [
       {
         id: `log-${Math.random().toString(36).slice(2, 8)}`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        timestamp: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
         type,
         message,
         txId,
@@ -100,6 +112,8 @@ export default function App() {
     setErrorMsg(null)
     setProposal(null)
     setEditingId(null)
+    setAwsToken(null)
+    setParticipantMap({})
     setWeather({
       city: 'Delhi NCR',
       visibilityMeters: 180,
@@ -121,7 +135,10 @@ export default function App() {
           : apt
       )
     )
-    addLog('WEATHER', 'Dense fog disruption simulated (180m visibility). Aarav Sharma delayed to 09:40 AM.')
+    addLog(
+      'WEATHER',
+      'Dense fog disruption simulated (180m visibility). Aarav Sharma delayed to 09:40 AM.'
+    )
   }
 
   const toggleAvailableSlot = (aptId: string, slot: string) => {
@@ -147,13 +164,35 @@ export default function App() {
     setBusy(true)
     setErrorMsg(null)
     try {
-      const found = apiBaseUrl.trim()
-        ? await requestRemoteProposal(apiBaseUrl.trim(), appointments)
-        : findRecoveryCycle(appointments, 3)
+      const url = apiBaseUrl.trim()
+      if (url) {
+        const session = await startAwsDemoSession(url)
+        setAwsToken(session.token)
+        setParticipantMap(session.participantByAppt)
+        setAppointments(session.appointments)
 
+        if (!session.rawProposalId) {
+          setProposal(null)
+          setErrorMsg('No feasible exchange cycle returned by AWS backend.')
+          addLog('ROLLBACK', 'AWS Lambda returned no valid recovery cycles.')
+          return
+        }
+
+        const created = await createAwsProposal(url, session.token, session.rawProposalId)
+        setProposal(created)
+        addLog(
+          'PROPOSAL',
+          `AWS DynamoDB session started. Created ${created.cycleIds.length}-way proposal (${created.id.slice(0, 10)}…).`
+        )
+        return
+      }
+
+      const found = findRecoveryCycle(appointments, 3)
       if (!found) {
         setProposal(null)
-        setErrorMsg('No feasible directed exchange cycle found for the current availability windows.')
+        setErrorMsg(
+          'No feasible directed exchange cycle found for the current availability windows.'
+        )
         addLog('ROLLBACK', 'DFS completed: no valid multi-party cycle found.')
       } else {
         setProposal(found)
@@ -169,27 +208,95 @@ export default function App() {
     }
   }
 
-  const updateConsent = (studentId: string, state: ConsentState) => {
-    if (!proposal || proposal.status !== 'pending') return
-    const nextConsents = { ...proposal.consents, [studentId]: state }
+  const updateConsent = async (studentId: string, state: ConsentState) => {
+    if (!proposal || proposal.status !== 'pending' || state === 'pending') return
+
     const student = appointments.find((a) => a.id === studentId)
+    const url = apiBaseUrl.trim()
+
+    if (url && awsToken) {
+      const participantId = participantMap[studentId]
+      if (!participantId) return
+      setBusy(true)
+      setErrorMsg(null)
+      try {
+        const updated = await sendAwsDecision(
+          url,
+          awsToken,
+          proposal.id,
+          participantId,
+          state === 'approved' ? 'approved' : 'rejected'
+        )
+        setProposal(updated)
+        if (state === 'declined') {
+          addLog(
+            'ROLLBACK',
+            `${student?.studentName ?? studentId} rejected in DynamoDB. Proposal aborted.`
+          )
+        } else {
+          addLog(
+            'CONSENT',
+            `${student?.studentName ?? studentId} approved in DynamoDB.`
+          )
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to record decision')
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+
+    const nextConsents = { ...proposal.consents, [studentId]: state }
     if (state === 'declined') {
       setProposal({ ...proposal, consents: nextConsents, status: 'aborted' })
-      addLog('ROLLBACK', `${student?.studentName ?? studentId} declined. Atomic exchange safely aborted.`)
+      addLog(
+        'ROLLBACK',
+        `${student?.studentName ?? studentId} declined. Atomic exchange safely aborted.`
+      )
     } else {
       setProposal({ ...proposal, consents: nextConsents })
       addLog('CONSENT', `${student?.studentName ?? studentId} approved the slot exchange.`)
     }
   }
 
-  const approveAll = () => {
+  const approveAll = async () => {
     if (!proposal || proposal.status !== 'pending') return
+
+    const url = apiBaseUrl.trim()
+    if (url && awsToken) {
+      setBusy(true)
+      setErrorMsg(null)
+      try {
+        let latest = proposal
+        for (const id of proposal.cycleIds) {
+          if (latest.consents[id] === 'approved') continue
+          const participantId = participantMap[id]
+          if (!participantId) continue
+          latest = await sendAwsDecision(url, awsToken, latest.id, participantId, 'approved')
+        }
+        setProposal(latest)
+        addLog(
+          'CONSENT',
+          `All ${latest.cycleIds.length} approvals recorded in DynamoDB.`
+        )
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to record approvals')
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+
     const nextConsents: Record<string, ConsentState> = {}
     for (const id of proposal.cycleIds) {
       nextConsents[id] = 'approved'
     }
     setProposal({ ...proposal, consents: nextConsents })
-    addLog('CONSENT', `All ${proposal.cycleIds.length} participants approved proposal ${proposal.id}.`)
+    addLog(
+      'CONSENT',
+      `All ${proposal.cycleIds.length} participants approved proposal ${proposal.id}.`
+    )
   }
 
   const commitAtomic = async () => {
@@ -197,11 +304,20 @@ export default function App() {
     setBusy(true)
     setErrorMsg(null)
     try {
-      let txId = `ddb-tx-${Math.random().toString(36).slice(2, 10)}`
-      if (apiBaseUrl.trim()) {
-        const res = await commitRemoteProposal(apiBaseUrl.trim(), proposal.id, proposal)
-        txId = res.txId
+      const url = apiBaseUrl.trim()
+      if (url && awsToken) {
+        const result = await commitAwsExchange(url, awsToken, proposal.id, proposal.cycleIds)
+        setAppointments(result.appointments)
+        setProposal(result.proposal)
+        addLog(
+          'ATOMIC_COMMIT',
+          `DynamoDB TransactWrite committed ${proposal.cycleIds.length}-way swap atomically.`,
+          `ddb-${proposal.id.slice(0, 12)}`
+        )
+        return
       }
+
+      const txId = `local-tx-${Math.random().toString(36).slice(2, 10)}`
       setAppointments((prev) => applyAtomicExchange(prev, proposal))
       setProposal({ ...proposal, status: 'committed' })
       addLog(
@@ -220,6 +336,8 @@ export default function App() {
     setAppointments(INITIAL_APPOINTMENTS)
     setProposal(null)
     setEditingId(null)
+    setAwsToken(null)
+    setParticipantMap({})
     setErrorMsg(null)
     addLog('WEATHER', 'Schedule reset to initial fully booked morning state.')
   }
@@ -241,15 +359,20 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-lg font-semibold tracking-tight text-white">FogRotate</h1>
-              <p className="text-xs text-slate-400">Weather-Aware Multi-Party Appointment Recovery</p>
+              <p className="text-xs text-slate-400">
+                Weather-Aware Multi-Party Appointment Recovery
+              </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-medium ${severityStyles}`}>
+            <div
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-medium ${severityStyles}`}
+            >
               <CloudFog className="w-3.5 h-3.5" />
               <span>
-                {weather.city}: {weather.visibilityMeters}m • {weather.temperatureC}°C ({weather.fogSeverity.toUpperCase()})
+                {weather.city}: {weather.visibilityMeters}m • {weather.temperatureC}°C (
+                {weather.fogSeverity.toUpperCase()})
               </span>
             </div>
 
@@ -274,12 +397,14 @@ export default function App() {
         {showApiConfig && (
           <div className="border-t border-slate-800 bg-slate-900/90 px-4 sm:px-6 py-3">
             <div className="max-w-7xl mx-auto flex flex-wrap items-center gap-3">
-              <label className="text-xs text-slate-300 font-medium">AWS API Gateway URL:</label>
+              <label className="text-xs text-slate-300 font-medium">
+                AWS API Gateway URL:
+              </label>
               <input
                 type="url"
                 value={apiBaseUrl}
                 onChange={(e) => setApiBaseUrl(e.target.value)}
-                placeholder="https://xxxx.execute-api.ap-south-1.amazonaws.com/Prod"
+                placeholder="https://xxxx.execute-api.ap-south-1.amazonaws.com"
                 className="flex-1 min-w-[260px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
               />
               <span className="text-xs text-slate-400">
@@ -337,9 +462,11 @@ export default function App() {
           <section className="lg:col-span-7 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-base font-semibold text-white">Morning Appointment Schedule</h2>
+                <h2 className="text-base font-semibold text-white">
+                  Morning Appointment Schedule
+                </h2>
                 <p className="text-xs text-slate-400">
-                  University Admin Office • All 6 slots booked • Click any row to update fog availability
+                  University Admin Office • All {appointments.length} slots booked • Click Check-in to adjust availability
                 </p>
               </div>
               <button
@@ -347,7 +474,11 @@ export default function App() {
                 disabled={busy}
                 className="flex items-center gap-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold text-xs px-4 py-2.5 transition shadow-lg shadow-sky-500/20"
               >
-                {busy ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                {busy ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
                 Run DFS Cycle Recovery
               </button>
             </div>
@@ -379,23 +510,31 @@ export default function App() {
                         </div>
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="text-sm font-semibold text-white">{apt.studentName}</span>
-                            <span className="text-[11px] font-mono text-slate-500">{apt.rollNumber}</span>
+                            <span className="text-sm font-semibold text-white">
+                              {apt.studentName}
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-500">
+                              {apt.rollNumber}
+                            </span>
                           </div>
                           <p className="text-xs text-slate-400">{apt.purpose}</p>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <span className={`px-2.5 py-1 rounded-full border text-[11px] font-medium capitalize ${badgeClass}`}>
+                        <span
+                          className={`px-2.5 py-1 rounded-full border text-[11px] font-medium capitalize ${badgeClass}`}
+                        >
                           {apt.status}
                         </span>
-                        <button
-                          onClick={() => setEditingId(isEditing ? null : apt.id)}
-                          className="text-xs text-sky-400 hover:text-sky-300 px-2 py-1 rounded-md hover:bg-slate-800 transition"
-                        >
-                          {isEditing ? 'Done' : 'Check-in'}
-                        </button>
+                        {!awsToken && (
+                          <button
+                            onClick={() => setEditingId(isEditing ? null : apt.id)}
+                            className="text-xs text-sky-400 hover:text-sky-300 px-2 py-1 rounded-md hover:bg-slate-800 transition"
+                          >
+                            {isEditing ? 'Done' : 'Check-in'}
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -418,10 +557,11 @@ export default function App() {
                       ))}
                     </div>
 
-                    {isEditing && (
+                    {isEditing && !awsToken && (
                       <div className="mt-3 pt-3 border-t border-slate-800">
                         <p className="text-xs text-slate-400 mb-2">
-                          Select slots {apt.studentName.split(' ')[0]} can realistically reach today:
+                          Select slots {apt.studentName.split(' ')[0]} can realistically reach
+                          today:
                         </p>
                         <div className="flex flex-wrap gap-2">
                           {ALL_SLOTS.map((slot) => {
@@ -453,7 +593,9 @@ export default function App() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <GitBranch className="w-4 h-4 text-sky-400" />
-                <h2 className="text-base font-semibold text-white">Cycle Visualizer & Atomic Consent</h2>
+                <h2 className="text-base font-semibold text-white">
+                  Cycle Visualizer & Atomic Consent
+                </h2>
               </div>
             </div>
 
@@ -471,7 +613,8 @@ export default function App() {
                   {proposal.status === 'pending' && (
                     <button
                       onClick={approveAll}
-                      className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
+                      disabled={busy}
+                      className="text-xs font-medium text-emerald-400 hover:text-emerald-300 disabled:opacity-50"
                     >
                       Approve All
                     </button>
@@ -487,7 +630,9 @@ export default function App() {
                         className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5"
                       >
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold text-white truncate">{edge.fromName}</p>
+                          <p className="text-xs font-semibold text-white truncate">
+                            {edge.fromName}
+                          </p>
                           <p className="text-[11px] font-mono text-slate-400 flex items-center gap-1 mt-0.5">
                             <span>{edge.fromSlot}</span>
                             <ArrowRight className="w-3 h-3 text-sky-400" />
@@ -498,8 +643,9 @@ export default function App() {
                         {proposal.status === 'pending' ? (
                           <div className="flex items-center gap-1.5">
                             <button
+                              disabled={busy}
                               onClick={() => updateConsent(edge.fromId, 'approved')}
-                              className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${
+                              className={`px-2.5 py-1 rounded-md text-xs font-medium transition disabled:opacity-50 ${
                                 state === 'approved'
                                   ? 'bg-emerald-500 text-slate-950'
                                   : 'bg-slate-800 text-slate-300 hover:bg-emerald-500/20 hover:text-emerald-300'
@@ -508,8 +654,9 @@ export default function App() {
                               Approve
                             </button>
                             <button
+                              disabled={busy}
                               onClick={() => updateConsent(edge.fromId, 'declined')}
-                              className="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-300 hover:bg-rose-500/20 hover:text-rose-300 transition"
+                              className="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-300 hover:bg-rose-500/20 hover:text-rose-300 transition disabled:opacity-50"
                             >
                               Decline
                             </button>
@@ -544,7 +691,10 @@ export default function App() {
                 {proposal.status === 'committed' && (
                   <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200 flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Atomic transaction committed. All {proposal.cycleIds.length} slots updated simultaneously.</span>
+                    <span>
+                      Atomic transaction committed. All {proposal.cycleIds.length} slots updated
+                      simultaneously.
+                    </span>
                   </div>
                 )}
 
@@ -570,7 +720,9 @@ export default function App() {
                     </div>
                     <p className="text-slate-300 mt-0.5">{entry.message}</p>
                     {entry.txId && (
-                      <p className="text-[10px] font-mono text-emerald-400 mt-0.5">TX: {entry.txId}</p>
+                      <p className="text-[10px] font-mono text-emerald-400 mt-0.5">
+                        TX: {entry.txId}
+                      </p>
                     )}
                   </div>
                 ))}
