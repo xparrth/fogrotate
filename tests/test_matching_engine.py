@@ -1,4 +1,3 @@
-
 from pathlib import Path
 
 from backend.matching_engine import (
@@ -45,10 +44,7 @@ def test_recommendation_recovers_appointment():
     assert proposal.recovered_count == 1
     assert len(proposal.moves) == 3
 
-    assignments = {
-        move.appointment_id: move.to_slot_id
-        for move in proposal.moves
-    }
+    assignments = {move.appointment_id: move.to_slot_id for move in proposal.moves}
 
     assert assignments == {
         "A1": "S3",

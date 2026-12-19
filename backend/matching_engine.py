@@ -1,4 +1,3 @@
-
 import hashlib
 import json
 from dataclasses import asdict, dataclass
@@ -28,10 +27,7 @@ class ExchangeProposal:
 
 
 def build_graph(schedule: Schedule) -> dict[str, set[str]]:
-    graph = {
-        appointment.appointment_id: set()
-        for appointment in schedule.appointments
-    }
+    graph = {appointment.appointment_id: set() for appointment in schedule.appointments}
 
     for source in schedule.appointments:
         for target in schedule.appointments:
@@ -39,9 +35,7 @@ def build_graph(schedule: Schedule) -> dict[str, set[str]]:
                 continue
 
             if target.allow_exchange and source.can_accept(target.slot):
-                graph[source.appointment_id].add(
-                    target.appointment_id
-                )
+                graph[source.appointment_id].add(target.appointment_id)
 
     return graph
 
@@ -84,17 +78,13 @@ def recommend_exchanges(
     graph = build_graph(schedule)
     cycles = find_cycles(graph)
 
-    appointments = {
-        a.appointment_id: a
-        for a in schedule.appointments
-    }
+    appointments = {a.appointment_id: a for a in schedule.appointments}
 
     proposals = []
 
     for cycle in cycles:
         recovered = sum(
-            appointments[appointment_id].is_disrupted
-            for appointment_id in cycle
+            appointments[appointment_id].is_disrupted for appointment_id in cycle
         )
 
         if recovered == 0:
@@ -109,12 +99,7 @@ def recommend_exchanges(
             target_id = cycle[(index + 1) % len(cycle)]
             target = appointments[target_id]
 
-            shift = abs(
-                (
-                    target.slot.starts_at
-                    - source.slot.starts_at
-                ).total_seconds()
-            )
+            shift = abs((target.slot.starts_at - source.slot.starts_at).total_seconds())
 
             total_shift += int(shift)
 
@@ -138,9 +123,7 @@ def recommend_exchanges(
             sort_keys=True,
         )
 
-        proposal_id = hashlib.sha256(
-            identity.encode()
-        ).hexdigest()
+        proposal_id = hashlib.sha256(identity.encode()).hexdigest()
 
         proposals.append(
             ExchangeProposal(

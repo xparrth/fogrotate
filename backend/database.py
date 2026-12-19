@@ -29,6 +29,10 @@ def decode(item: dict) -> dict:
     return {key: deserializer.deserialize(value) for key, value in item.items()}
 
 
+def expiry_timestamp() -> int:
+    return int(datetime.now(UTC).timestamp()) + 86400
+
+
 class DynamoStore:
     def __init__(self, client, table_name: str):
         self.client = client
@@ -51,7 +55,16 @@ class DynamoStore:
         if "Item" not in result:
             raise RecordNotFoundError("Record not found")
 
-        return decode(result["Item"])
+        item = decode(result["Item"])
+
+        expires_at = item.get("expires_at")
+
+        if expires_at is not None and int(expires_at) <= int(
+            datetime.now(UTC).timestamp()
+        ):
+            raise RecordNotFoundError("Session has expired")
+
+        return item
 
     def conditional_put(self, item: dict, **conditions) -> None:
         try:
@@ -90,6 +103,7 @@ class DynamoStore:
             **self.key(schedule.schedule_id, "META"),
             "revision": 0,
             "document": document,
+            "expires_at": expiry_timestamp(),
         }
 
         self.conditional_put(
@@ -129,6 +143,7 @@ class DynamoStore:
             "status": "pending",
             "proposal_json": json.dumps(asdict(proposal)),
             "decisions": {move.participant_id: "pending" for move in proposal.moves},
+            "expires_at": expiry_timestamp(),
         }
 
         self.transaction(
@@ -263,6 +278,7 @@ class DynamoStore:
             **self.key(schedule_id, "META"),
             "revision": revision + 1,
             "document": updated.model_dump_json(),
+            "expires_at": expiry_timestamp(),
         }
 
         proposal_revision = int(item["revision"])
