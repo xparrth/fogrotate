@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import Self
 
 from pydantic import (
@@ -73,5 +74,20 @@ class Schedule(BaseModel):
 
         if len(participants) != len(set(participants)):
             raise ValueError("Duplicate participants")
+
+        # A unique slot ID alone does not prevent two appointments from
+        # occupying the same physical desk at overlapping times.
+        last_end_by_resource = {}
+        for appointment in sorted(self.appointments, key=lambda a: a.slot.starts_at):
+            slot = appointment.slot
+            last_end = last_end_by_resource.get(slot.resource_id)
+            if last_end is not None and slot.starts_at < last_end:
+                raise ValueError("Overlapping bookings for the same resource")
+            try:
+                last_end_by_resource[slot.resource_id] = (
+                    slot.starts_at + timedelta(minutes=slot.duration_minutes)
+                )
+            except OverflowError as exc:
+                raise ValueError("Slot end time is outside the supported range") from exc
 
         return self

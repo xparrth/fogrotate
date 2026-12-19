@@ -55,7 +55,7 @@ Each student can open a separate review link, accept or keep their slot, and ret
 - **Directed graph + DFS matching:** an edge A → B means A can attend B's current slot. The Python engine checks availability, service, resource, duration and exchange eligibility; it finds two- and three-person cycles without rotational duplicates.
 - **Ranked recommendations:** prioritise the number of disrupted appointments recovered, then fewer moves, then smaller total time shifts. Cycles that recover nobody are discarded.
 - **Consent before commitment:** participant-scoped, expiring bearer invitations provide a separate student review screen. Only the assigned move is returned and only that participant can decide with the invitation. Secrets are stored as hashes. A rejection or incomplete approval blocks the exchange.
-- **Atomic exchange:** the backend recomputes feasibility, checks appointment times, validates unique slots and uses DynamoDB conditional transactions to update the schedule and proposal together. Concurrent or stale changes cannot overwrite a newer revision.
+- **Atomic exchange:** the backend recomputes feasibility, checks appointment times, validates unique slots and non-overlapping resource bookings and uses DynamoDB conditional transactions to update the schedule and proposal together. Concurrent or stale changes cannot overwrite a newer revision.
 - **Isolated demo sessions:** bearer tokens separate sessions; expiring records and a fixed synthetic fixture make demonstrations repeatable. The separate recommendation API also accepts custom schedules (up to 30 appointments).
 
 ## How it runs on AWS
@@ -105,7 +105,7 @@ npm ci
 VITE_API_BASE_URL=/ npm run dev
 ```
 
-Open **http://localhost:5173**; the header should say **SAM Local API**.
+Open **http://localhost:5173**; the header should say **AWS SAM Local**.
 
 1. Select **09:40 AM** and click **Report fog delay**.
 2. Click **Find safe exchange** to generate the three-way proposal.
@@ -117,7 +117,7 @@ The script packages the Lambda, starts DynamoDB Local and creates the table; SAM
 
 ## Verification
 
-**44 backend tests passed**, covering schedule validation, matching, proposal/consent state, stale revisions and transaction behaviour. Frontend production build and lint also passed.
+**48 backend tests passed**, covering schedule validation, matching, proposal/consent state, stale revisions and transaction behaviour. Frontend production build and lint also passed.
 
 The original three-way end-to-end smoke test passed on AWS SAM Local and DynamoDB Local. The expanded smoke test below exercises the upgraded workflow; it also passed against the Lambda handler served over HTTP with Moto-backed DynamoDB. Run it against SAM Local on your machine:
 
@@ -168,5 +168,6 @@ This is a hackathon prototype, not a live university booking integration. The ba
 ## Submission notes
 
 - [Three-minute demonstration outline](docs/demo.md)
+- [Technical questions and limitations](docs/judges-faq.md)
 - AI-assisted coding and documentation: ChatGPT. The recovery logic runs deterministically, without an LLM.
 - Weather context: [Open-Meteo](https://open-meteo.com/); fallback values are labelled.

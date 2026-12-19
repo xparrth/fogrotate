@@ -42,3 +42,25 @@ def test_duplicate_slot_rejected(schedule_data):
 
     with pytest.raises(ValidationError):
         Schedule.model_validate(schedule_data)
+
+
+@pytest.mark.parametrize("offset", [0, 10])
+def test_overlap_with_distinct_slot_ids_rejected(schedule_data, offset):
+    from datetime import datetime, timedelta
+
+    first, second, _ = schedule_data["appointments"]
+    start = datetime.fromisoformat(first["slot"]["starts_at"])
+    second["slot"]["starts_at"] = (start + timedelta(minutes=offset)).isoformat()
+    with pytest.raises(ValidationError, match="Overlapping bookings"):
+        Schedule.model_validate(schedule_data)
+
+
+def test_parallel_resources_can_have_same_start(schedule_data):
+    first, second, _ = schedule_data["appointments"]
+    second["slot"]["starts_at"] = first["slot"]["starts_at"]
+    second["slot"]["resource_id"] = "desk-2"
+    assert len(Schedule.model_validate(schedule_data).appointments) == 3
+
+
+def test_adjacent_bookings_are_allowed(schedule_data):
+    assert len(Schedule.model_validate(schedule_data).appointments) == 3
