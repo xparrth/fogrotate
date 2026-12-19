@@ -31,11 +31,19 @@ import type {
   WeatherInfo,
 } from './types'
 
+const initialApiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
+
+function initialAppointmentsForMode(url: string): Appointment[] {
+  return url.trim() ? INITIAL_APPOINTMENTS.slice(0, 3) : INITIAL_APPOINTMENTS
+}
+
 export default function App() {
-  const [appointments, setAppointments] = useState<Appointment[]>(INITIAL_APPOINTMENTS)
+  const [appointments, setAppointments] = useState<Appointment[]>(() =>
+    initialAppointmentsForMode(initialApiBaseUrl)
+  )
   const [proposal, setProposal] = useState<ExchangeProposal | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [apiBaseUrl, setApiBaseUrl] = useState(import.meta.env.VITE_API_BASE_URL ?? '')
+  const [apiBaseUrl, setApiBaseUrl] = useState(initialApiBaseUrl)
   const [awsToken, setAwsToken] = useState<string | null>(null)
   const [participantMap, setParticipantMap] = useState<Record<string, string>>({})
   const [showApiConfig, setShowApiConfig] = useState(false)
@@ -80,15 +88,18 @@ export default function App() {
   }
 
   useEffect(() => {
+    let active = true
     fetchLiveVisibility()
       .then((info) => {
-        setWeather(info)
+        if (!active) return
+        setWeather((current) => current.visibilityMeters === 180 && current.source === 'simulated' ? current : info)
         addLog(
           'WEATHER',
-          `Open-Meteo visibility: ${info.visibilityMeters}m (${info.fogSeverity.toUpperCase()}).`
+          `${info.source === 'open-meteo' ? 'Open-Meteo' : 'Fallback'} visibility: ${info.visibilityMeters}m (${info.fogSeverity.toUpperCase()}).`
         )
       })
       .catch(() => {})
+    return () => { active = false }
   }, [])
 
   const stats = useMemo(() => {
@@ -123,7 +134,7 @@ export default function App() {
       source: 'simulated',
     })
     setAppointments(
-      INITIAL_APPOINTMENTS.map((apt) =>
+      initialAppointmentsForMode(apiBaseUrl).map((apt) =>
         apt.id === 'apt-1'
           ? {
               ...apt,
@@ -309,7 +320,10 @@ export default function App() {
     try {
       const url = apiBaseUrl.trim()
       if (url && awsToken) {
-        const result = await commitAwsExchange(url, awsToken, proposal.id, proposal.cycleIds)
+        const recoveredIds = appointments
+          .filter((a) => a.status === 'delayed' && proposal.cycleIds.includes(a.id))
+          .map((a) => a.id)
+        const result = await commitAwsExchange(url, awsToken, proposal.id, recoveredIds)
         setAppointments(result.appointments)
         setProposal(result.proposal)
         addLog(
@@ -335,8 +349,8 @@ export default function App() {
     }
   }
 
-  const resetAll = () => {
-    setAppointments(INITIAL_APPOINTMENTS)
+  const resetForMode = (url: string) => {
+    setAppointments(initialAppointmentsForMode(url))
     setProposal(null)
     setEditingId(null)
     setAwsToken(null)
@@ -344,6 +358,8 @@ export default function App() {
     setErrorMsg(null)
     addLog('WEATHER', 'Schedule reset to initial fully booked morning state.')
   }
+
+  const resetAll = () => resetForMode(apiBaseUrl)
 
   const severityStyles =
     weather.fogSeverity === 'dense'
@@ -375,7 +391,7 @@ export default function App() {
               <CloudFog className="w-3.5 h-3.5" />
               <span>
                 {weather.city}: {weather.visibilityMeters}m • {weather.temperatureC}°C (
-                {weather.fogSeverity.toUpperCase()})
+                {weather.fogSeverity.toUpperCase()}){weather.source === 'simulated' ? ' · Simulated' : ''}
               </span>
             </div>
 
@@ -409,7 +425,7 @@ export default function App() {
                 value={apiBaseUrl}
                 disabled={busy}
                 onChange={(e) => {
-                  resetAll()
+                  resetForMode(e.target.value)
                   setApiBaseUrl(e.target.value)
                 }}
                 placeholder="https://xxxx.execute-api.ap-south-1.amazonaws.com"
@@ -442,9 +458,9 @@ export default function App() {
           </div>
 
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <p className="text-xs text-slate-400">Slots Recovered</p>
+            <p className="text-xs text-slate-400">Appointments Recovered</p>
             <p className="text-2xl font-bold text-sky-400 mt-1">{stats.recovered}</p>
-            <p className="text-xs text-slate-500 mt-1">Via atomic cycle exchanges</p>
+            <p className="text-xs text-slate-500 mt-1">{proposal?.status === 'committed' ? `${proposal.cycleIds.length} appointments exchanged` : 'Via atomic cycle exchanges'}</p>
           </div>
 
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between">
@@ -501,7 +517,9 @@ export default function App() {
                     ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                     : apt.status === 'recovered'
                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                      : apt.status === 'rescheduled'
+                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                        : 'bg-slate-800 text-slate-300 border-slate-700'
 
                 return (
                   <div
