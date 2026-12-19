@@ -1,0 +1,6 @@
+{
+  "RecoveryFunction": {
+    "FOGROTATE_TABLE": "fogrotate-local",
+    "FOGROTATE_DYNAMODB_ENDPOINT": "http://dynamodb:8000"
+  }
+}
