@@ -71,18 +71,29 @@ export function tomorrowAt(hour=9, minute=0) {
 export function linkFor(kind: 'booking' | 'student' | 'review', token: string, base: string) {
   return `${window.location.origin}${window.location.pathname}#${new URLSearchParams({ [kind]: token, api: base })}`
 }
-export function sampleSchedule(count = 60): Booking[] {
+export function sampleSchedule(count = 30, cycleLength = 10, openCount = 3): { appointments: Booking[]; available_slots: Slot[] } {
+  if (![count,cycleLength,openCount].every(Number.isSafeInteger) || count < 2 || cycleLength < 2 || cycleLength > count || openCount < 0) {
+    throw new Error('Choose a valid sample size and exchange length.')
+  }
+  if (count * 500 + openCount * 170 > 300 * 1024) throw new Error('Sample data is too large; use a smaller schedule.')
   const start = Date.parse(ist(tomorrowAt()))
   const rowTime = (index: number) => new Date(start + index * 20 * 60000).toISOString()
-  return Array.from({ length: count }, (_, i) => {
-    const desk = Math.floor(i / 10)
-    const j = i % 10
-    const booked = rowTime(j)
-    // A reproducible three-cycle per desk; the rest retain their original slots.
-    const earliest = rowTime(j === 0 ? 2 : j === 1 ? 0 : j === 2 ? 1 : j)
-    const latest = rowTime(j === 0 ? 2 : j)
-    return { appointment_id: newId(), participant_id: newId(), student_name: `Sample student ${String(i+1).padStart(2,'0')}`,
-      slot: { slot_id: newId(), service_id: 'verification', resource_id: `Desk ${desk+1}`, starts_at: booked, duration_minutes: 20 },
-      earliest_start: earliest, latest_start: latest, allow_exchange: true, version: 0 }
+  const makeSlot = (desk: string, index: number): Slot => ({
+    slot_id: newId(), service_id: 'verification', resource_id: desk,
+    starts_at: rowTime(index), duration_minutes: 20,
   })
+  const appointments = Array.from({ length: count }, (_, i): Booking => {
+    const inCycle = i < cycleLength
+    const j = inCycle ? i : (i-cycleLength)%10
+    const desk = inCycle ? 'Desk 1' : 'Desk '+(2+Math.floor((i-cycleLength)/10))
+    // Exactly one forced cycle: first student needs the final slot;
+    // each other participant can take their immediate predecessor's slot.
+    const earliest = rowTime(inCycle ? (j === 0 ? cycleLength-1 : j-1) : j)
+    const latest = rowTime(inCycle && j === 0 ? cycleLength-1 : j)
+    return { appointment_id: newId(), participant_id: newId(), student_name: `Sample student ${String(i+1).padStart(2,'0')}`,
+      slot: makeSlot(desk,j), earliest_start: earliest, latest_start: latest, allow_exchange: true, version: 0 }
+  })
+  const nextDesk = 2+Math.ceil((count-cycleLength)/10)
+  const available_slots = Array.from({length:openCount},(_,i)=>makeSlot('Desk '+(nextDesk+Math.floor(i/10)),i%10))
+  return {appointments,available_slots}
 }

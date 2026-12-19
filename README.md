@@ -57,18 +57,18 @@ For a custom schedule, open **Manage appointments** from the dashboard and creat
 - **Student:** open the office's booking link, reserve a free slot, and keep the private appointment link. Students can report their arrival window and opt out of exchanges without changing their booking.
 - **Recovery:** find safe exchanges using the actual saved schedule; send separate consent links, commit an approved cycle and verify the saved schedule. Recalculate before proceeding to the next disruption.
 
-Choose sample size **60** and click **Load sample schedule** to demonstrate six separate three-person recovery cycles across six desks, with 54 initially feasible appointments. The integration test recovers all six disruptions and preserves all 60 slots, with no duplicates or extra capacity. Smaller samples are also available. Each workspace allows up to 60 booked and available slots combined.
+Choose **Sample size = 30**, **Exchange size = 10** and **Open slots = 3**, then click **Load sample schedule**. This creates one ten-person exchange, 20 unaffected bookings and three separate available slots. Change all three values to explore other schedules, including a fully booked schedule with zero open slots. The workspace has no fixed 60-slot count limit; request and serialized DynamoDB item sizes are bounded to protect the service.
 
 The three-person quick demo remains available independently.
 
 ## What we built
 
 - **Weather-aware dashboard:** Delhi NCR visibility and temperature from [Open-Meteo](https://open-meteo.com/), a labelled fog simulation, availability windows, recovery metrics and an event log.
-- **Directed graph + DFS matching:** an edge A → B means A can attend B's current slot. The Python engine checks availability, service, resource, duration and exchange eligibility; it finds two- and three-person cycles without rotational duplicates.
+- **Directed graph matching:** an edge A → B means A can attend B's current slot. The Python engine checks availability, service, resource, duration and exchange eligibility; a reverse breadth-first search finds feasible return paths of arbitrary length without enumerating exponentially many simple cycles. Up to eight alternatives per disrupted participant are ranked, with rotational duplicates removed.
 - **Ranked recommendations:** prioritise the number of disrupted appointments recovered, then fewer moves, then smaller total time shifts. Cycles that recover nobody are discarded.
 - **Consent before commitment:** participant-scoped, expiring bearer invitations provide a separate student review screen. Only the assigned move is returned and only that participant can decide with the invitation. Secrets are stored as hashes. A rejection or incomplete approval blocks the exchange.
 - **Atomic exchange:** the backend recomputes feasibility, checks appointment times, validates unique slots and non-overlapping resource bookings and uses DynamoDB conditional transactions to update the schedule and proposal together. Concurrent or stale changes cannot overwrite a newer revision.
-- **Isolated demo sessions:** bearer tokens separate sessions; expiring records and a fixed synthetic fixture make demonstrations repeatable. The office workspace and recommendation API accept custom schedules (up to 60 slots). Workspace records include bookings, open slots and hashed access capabilities.
+- **Isolated demo sessions:** bearer tokens separate sessions; expiring records and a fixed synthetic fixture make demonstrations repeatable. The office workspace and recommendation API accept user-defined schedules. Workspace records include bookings, open slots and hashed access capabilities.
 
 ## How it runs on AWS
 
@@ -77,7 +77,7 @@ flowchart LR
     W["Open-Meteo"] --> UI["React + TypeScript dashboard"]
     UI --> API["API Gateway HTTP API"]
     API --> L["AWS Lambda · Python 3.12"]
-    L --> G["Graph / DFS engine"]
+    L --> G["Graph recovery engine"]
     L --> D[("Amazon DynamoDB")]
     L -.-> CW["CloudWatch Logs"]
     API -.-> CW
@@ -107,7 +107,7 @@ python -m pip install -r requirements.txt
 bash scripts/start_local.sh
 ```
 
-On macOS, if SAM cannot detect running Docker, run `export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock"` before starting the script again.
+On macOS the startup script detects Docker Desktop’s context socket. If SAM still cannot detect running Docker, run `export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock"` before starting the script again.
 
 Terminal 2:
 
@@ -129,19 +129,24 @@ The script packages the Lambda, starts DynamoDB Local and creates the table; SAM
 
 ## Verification
 
-**52 backend tests passed**, covering schedule validation, matching, proposal/consent state, stale revisions and transaction behaviour. Frontend production build and lint also passed.
+**59 backend tests passed**, covering schedule validation, matching, proposal/consent state, stale revisions and transaction behaviour. Frontend production build and lint also passed.
 
 The original three-way end-to-end smoke test passed on AWS SAM Local and DynamoDB Local. The expanded smoke test below exercises the upgraded workflow; it also passed against the Lambda handler served over HTTP with Moto-backed DynamoDB. Run it against SAM Local on your machine:
 
 ```bash
 python3 scripts/smoke_local.py
 python3 scripts/smoke_workspace.py
+(cd frontend && node scripts/test-workspace.mjs --api)
 ```
 
 ```text
 PASS: 2/3-way recovery, scoped consent, blocked premature/rejected commit, no solution, read-back, unique slots
 PASS: self-booking, duplicate claim blocked, student delay, 60 appointments, 6 atomic cycles, zero disruptions, no lost or duplicate slots
+PASS: configurable samples, open slots, 2/3/10/17-person cycle rendering
+PASS: actual frontend sample through HTTP API, 10-person atomic recovery, student claims open slot
 ```
+
+The backend integration suite also covers schedule sizes above 60 (125 appointments), exchanges of 10, 17 and 80 participants, stale approval races, and rejected-cycle suppression. This is functional verification, not a concurrent load benchmark.
 
 Run the automated suite:
 
@@ -149,7 +154,7 @@ Run the automated suite:
 python -m pip install pytest moto ruff
 python -m pytest -q
 python -m ruff check backend tests scripts
-(cd frontend && npm ci && npm run build && npm run lint)
+(cd frontend && npm ci && npm run build && npm run lint && node scripts/test-workspace.mjs)
 ```
 
 ## Repository map

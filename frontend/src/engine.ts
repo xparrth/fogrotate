@@ -451,8 +451,8 @@ export async function getStudentReview(
   const data = await res.json()
   return {
     studentName: data.student_name ?? DEMO_PROFILES[data.participant_id]?.name ?? data.participant_id,
-    fromSlot: formatSlotTime(data.from_start),
-    targetSlot: formatSlotTime(data.to_start),
+    fromSlot: new Date(data.from_start).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }),
+    targetSlot: new Date(data.to_start).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }),
     decision: data.decision,
     status: data.proposal_status,
   }

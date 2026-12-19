@@ -107,7 +107,6 @@ def test_sixty_people_recover_all_six_cycles():
 def test_capacity_and_stale_invites():
     w = open_workspace()
     token = w["session_token"]
-    assert save(token, 0, sample(61), [])[0] == 422
     status, saved = save(token, 0, sample(3), [])
     assert status == 200
     pid = saved["recommendations"][0]["proposal_id"]
@@ -146,3 +145,135 @@ def test_admin_created_student_link_reports_only_own_booking():
     _, result = call("GET", "/api/v1/demo/session", token)
     assert next(a for a in result["schedule"]["appointments"] if a["participant_id"] == "p1")["allow_exchange"] is False
     assert next(a for a in result["schedule"]["appointments"] if a["participant_id"] == "p2")["allow_exchange"] is True
+
+
+def forced_cycle(count, size):
+    rows = sample(count)
+    start = datetime.now(UTC) + timedelta(days=2)
+    for i, row in enumerate(rows):
+        index = i if i < size else (i - size) % 10
+        desk = "cycle" if i < size else f"desk-{(i - size) // 10}"
+        t = start + timedelta(minutes=20 * index)
+        earliest = start + timedelta(minutes=20 * (
+            size - 1 if i == 0 else index - 1 if i < size else index
+        ))
+        latest = earliest if i == 0 else t
+        row.update(slot=slot(f"s{i}", t, desk),
+                   earliest_start=earliest.isoformat(), latest_start=latest.isoformat())
+    return rows
+
+
+@pytest.mark.parametrize("count,size", [(30, 10), (125, 17), (80, 80)])
+def test_long_cycle_and_no_fixed_sixty_limit(count, size):
+    w = open_workspace()
+    token = w["session_token"]
+    rows = forced_cycle(count, size)
+    status, current = save(token, 0, rows, [])
+    assert status == 200
+    assert current["disrupted_count"] == 1
+    assert len(current["recommendations"]) == 1
+    recommendation = current["recommendations"][0]
+    assert len(recommendation["moves"]) == size
+    pid = recommendation["proposal_id"]
+    status, proposal = call("POST", "/api/v1/demo/proposals", token, {"proposal_id": pid})
+    assert status == 201
+    assert len(proposal["invitations"]) == size
+    for i, invite in enumerate(proposal["invitations"].values()):
+        if i == size - 1:
+            assert call("POST", "/api/v1/demo/commit", token, {"proposal_id": pid})[0] == 409
+        assert call("POST", "/api/v1/demo/review", invite, {"decision": "approved"})[0] == 200
+    status, current = call("POST", "/api/v1/demo/commit", token, {"proposal_id": pid})
+    assert status == 200
+    assert current["disrupted_count"] == 0
+    assert len(current["schedule"]["appointments"]) == count
+    assert {a["slot"]["slot_id"] for a in current["schedule"]["appointments"]} == {
+        a["slot"]["slot_id"] for a in rows
+    }
+    assert call("GET", "/api/v1/demo/session", token)[1]["schedule"] == current["schedule"]
+
+
+def test_booking_and_report_return_persisted_versions():
+    w = open_workspace()
+    admin, booking = w["session_token"], w["booking_token"]
+    start = datetime.now(UTC) + timedelta(days=1)
+    status, saved = save(admin, 0, [], [slot("open", start)])
+    assert status == 200
+    status, result = call("POST", "/api/v1/demo/booking", booking, {
+        "student_name": "Student", "slot_id": "open", "allow_exchange": True,
+    })
+    assert status == 201
+    token = result["access_token"]
+    assert result["appointment"] == call("GET", "/api/v1/demo/student", token)[1]["appointment"]
+    assert result["appointment"]["version"] == saved["revision"] + 1
+    status, result = call("POST", "/api/v1/demo/student", token, {
+        "earliest_start": start.isoformat(), "latest_start": start.isoformat(),
+        "allow_exchange": False,
+    })
+    assert status == 200
+    assert result["appointment"] == call("GET", "/api/v1/demo/student", token)[1]["appointment"]
+
+
+def test_future_cycle_not_hidden_by_expired_shorter_path():
+    from backend.matching_engine import recommend_exchanges
+    from backend.models import Schedule
+
+    now = datetime.now(UTC)
+    times = [now - timedelta(hours=1), now + timedelta(hours=1),
+             now + timedelta(hours=2), now + timedelta(hours=3)]
+    rows = []
+    # A is booked too late, can take either expired P or future B.
+    # P could take A; B can take C; C can take A. Only future cycle is valid.
+    for name, idx, earliest, latest in [("P",0,3,3),("B",1,2,2),("C",2,3,3),("A",3,0,1)]:
+        rows.append({"appointment_id":name,"participant_id":name,"slot":slot(name,times[idx]),
+                     "earliest_start":times[earliest].isoformat(),
+                     "latest_start":times[latest].isoformat(),"allow_exchange":True})
+    schedule = Schedule.model_validate({"schedule_id":"test","appointments":rows})
+    assert any("P" in p.cycle for p in recommend_exchanges(schedule))
+    current = recommend_exchanges(schedule, now)
+    assert len(current) == 1
+    assert set(current[0].cycle) == {"A","B","C"}
+
+
+def test_rejected_cycle_is_not_recommended_again():
+    w = open_workspace()
+    token = w["session_token"]
+    _, current = save(token, 0, forced_cycle(30, 10), [])
+    pid = current["recommendations"][0]["proposal_id"]
+    _, proposal = call("POST", "/api/v1/demo/proposals", token, {"proposal_id": pid})
+    invite = next(iter(proposal["invitations"].values()))
+    assert call("POST", "/api/v1/demo/review", invite, {"decision": "rejected"})[0] == 200
+    _, refreshed = call("GET", "/api/v1/demo/session", token)
+    assert refreshed["recommendations"] == []
+    assert refreshed["disrupted_count"] == 1
+    assert refreshed["schedule"] == current["schedule"]
+
+
+def test_decision_racing_schedule_edit_is_blocked(monkeypatch):
+    from backend.database import DynamoStore
+
+    workspace = open_workspace()
+    token = workspace["session_token"]
+    _, saved = save(token, 0, forced_cycle(10, 10), [])
+    pid = saved["recommendations"][0]["proposal_id"]
+    _, proposal = call("POST", "/api/v1/demo/proposals", token, {"proposal_id": pid})
+    invite = next(iter(proposal["invitations"].values()))
+    original_transaction = DynamoStore.transaction
+    changed = False
+
+    def race(self, operations):
+        nonlocal changed
+        if not changed:
+            changed = True
+            rows = saved["schedule"]["appointments"]
+            rows[0]["student_name"] = "Changed"
+            assert save(token, saved["revision"], rows, [])[0] == 200
+        return original_transaction(self, operations)
+
+    monkeypatch.setattr(DynamoStore, "transaction", race)
+    assert call("POST", "/api/v1/demo/review", invite, {"decision": "approved"})[0] == 409
+    import boto3
+
+    from backend.demo_api import session_id_from_token
+
+    record = DynamoStore(boto3.client("dynamodb"), "fogrotate").get_proposal(session_id_from_token(token), pid)
+    assert all(decision == "pending" for decision in record["decisions"].values())

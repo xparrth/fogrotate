@@ -6,7 +6,7 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 from backend.matching_engine import recommend_exchanges
-from backend.models import MAX_SLOTS, Schedule
+from backend.models import MAX_RECORD_BYTES, Schedule
 
 
 class ConflictError(Exception):
@@ -66,7 +66,14 @@ class DynamoStore:
 
         return item
 
+    @staticmethod
+    def validate_record(item: dict) -> None:
+        # Conservative serialized size, including metadata and hashed capabilities.
+        if len(json.dumps(encode(item), ensure_ascii=False).encode("utf-8")) > MAX_RECORD_BYTES:
+            raise ConflictError("Schedule data is too large; split it into separate schedules")
+
     def conditional_put(self, item: dict, **conditions) -> None:
+        self.validate_record(item)
         try:
             self.client.put_item(
                 TableName=self.table_name,
@@ -82,6 +89,9 @@ class DynamoStore:
             raise
 
     def transaction(self, operations: list[dict]) -> None:
+        for operation in operations:
+            if "Put" in operation:
+                self.validate_record(decode(operation["Put"]["Item"]))
         try:
             self.client.transact_write_items(TransactItems=operations)
         except ClientError as exc:
@@ -94,12 +104,6 @@ class DynamoStore:
         self, schedule: Schedule, mode: str = "simulation", booking_hash: str | None = None
     ) -> None:
         document = schedule.model_dump_json()
-
-        if len(schedule.appointments) + len(schedule.available_slots) > MAX_SLOTS:
-            raise ValueError("Schedule exceeds appointment limit")
-
-        if len(document.encode("utf-8")) > 64 * 1024:
-            raise ValueError("Schedule exceeds size limit")
 
         item = {
             **self.key(schedule.schedule_id, "META"),
@@ -121,7 +125,7 @@ class DynamoStore:
 
     def replace_schedule(
         self, schedule: Schedule, record: dict, student_hashes: dict | None = None
-    ) -> None:
+    ) -> Schedule:
         """Replace one workspace snapshot with compare-and-swap semantics."""
         if record.get("mode") != "workspace":
             raise ConflictError("Only custom workspaces can be edited")
@@ -132,8 +136,6 @@ class DynamoStore:
         for appointment in schedule.appointments:
             appointment.version = revision + 1
         document = schedule.model_dump_json()
-        if len(document.encode("utf-8")) > 64 * 1024:
-            raise ValueError("Schedule exceeds size limit")
         live = {a.participant_id for a in schedule.appointments}
         hashes = student_hashes if student_hashes is not None else record.get("student_hashes", {})
         updated = {
@@ -150,6 +152,8 @@ class DynamoStore:
             ExpressionAttributeValues=encode({":expected": revision}),
         )
 
+        return schedule
+
     def get_schedule(self, schedule_id: str) -> tuple[Schedule, int]:
         item = self.read(self.key(schedule_id, "META"))
 
@@ -160,6 +164,28 @@ class DynamoStore:
     def get_proposal(self, schedule_id: str, proposal_id: str) -> dict:
         return self.read(self.key(schedule_id, f"PROPOSAL#{proposal_id}"))
 
+    def rejected_proposals(self, schedule_id: str, revision: int) -> set[str]:
+        """A declined cycle must not be offered again for the same schedule."""
+        params = {
+            "TableName": self.table_name,
+            "KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)",
+            "FilterExpression": "#state = :rejected AND schedule_revision = :revision",
+            "ProjectionExpression": "sk",
+            "ExpressionAttributeNames": {"#state": "status"},
+            "ExpressionAttributeValues": encode({
+                ":pk": self.key(schedule_id, "META")["pk"], ":prefix": "PROPOSAL#",
+                ":rejected": "rejected", ":revision": revision,
+            }),
+            "ConsistentRead": True,
+        }
+        rejected = set()
+        while True:
+            result = self.client.query(**params)
+            rejected.update(decode(item)["sk"].removeprefix("PROPOSAL#") for item in result["Items"])
+            if "LastEvaluatedKey" not in result:
+                return rejected
+            params["ExclusiveStartKey"] = result["LastEvaluatedKey"]
+
     def create_proposal(
         self,
         schedule_id: str,
@@ -167,9 +193,11 @@ class DynamoStore:
         invitation_hashes: dict[str, str] | None = None,
     ) -> dict:
         schedule, revision = self.get_schedule(schedule_id)
+        mode = self.schedule_record(schedule_id).get("mode", "simulation")
 
         proposal = next(
-            (p for p in recommend_exchanges(schedule) if p.proposal_id == proposal_id),
+            (p for p in recommend_exchanges(schedule, datetime.now(UTC) if mode == "workspace" else None)
+             if p.proposal_id == proposal_id),
             None,
         )
 
@@ -253,12 +281,22 @@ class DynamoStore:
 
         item["revision"] = revision + 1
 
-        self.conditional_put(
-            item,
-            ConditionExpression="#rev = :expected",
-            ExpressionAttributeNames={"#rev": "revision"},
-            ExpressionAttributeValues=encode({":expected": revision}),
-        )
+        self.transaction([
+            {"ConditionCheck": {
+                "TableName": self.table_name,
+                "Key": encode(self.key(schedule_id, "META")),
+                "ConditionExpression": "#rev = :expected",
+                "ExpressionAttributeNames": {"#rev": "revision"},
+                "ExpressionAttributeValues": encode({":expected": int(item["schedule_revision"])}),
+            }},
+            {"Put": {
+                "TableName": self.table_name,
+                "Item": encode(item),
+                "ConditionExpression": "#rev = :expected",
+                "ExpressionAttributeNames": {"#rev": "revision"},
+                "ExpressionAttributeValues": encode({":expected": revision}),
+            }},
+        ])
 
         return item
 
@@ -286,8 +324,10 @@ class DynamoStore:
         if revision != int(item["schedule_revision"]):
             raise ConflictError("Schedule has changed")
 
+        mode = self.schedule_record(schedule_id).get("mode", "simulation")
         proposal = next(
-            (p for p in recommend_exchanges(schedule) if p.proposal_id == proposal_id),
+            (p for p in recommend_exchanges(schedule, now if mode == "workspace" else None)
+             if p.proposal_id == proposal_id),
             None,
         )
 

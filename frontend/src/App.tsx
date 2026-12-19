@@ -317,7 +317,7 @@ function Dashboard() {
         <section className="panel activity"><div className="section-heading"><div><h2>Activity & audit trail</h2><p>Events from this demo session</p></div><span className="pill">{awsMode ? 'Lambda + DynamoDB' : 'Browser only'}</span></div>
           {events.length === 0 ? <p className="no-events">No changes yet. Report a delay to begin.</p> : <div className="event-list">{events.map((e,i) => <div key={i}><span className={`dot ${e.kind}`}/><time>{e.time}</time><span>{e.message}</span></div>)}</div>}
         </section>
-        <footer>FogRotate · Winter Hacks 2026 · Synthetic student data · {awsMode ? 'AWS-backed demo' : 'Browser simulator'}</footer>
+        
       </main>
     </div>
   )

@@ -121,9 +121,9 @@ def test_base64_encoded_request():
     assert result["statusCode"] == 200
 
 
-def test_schedule_size_limit():
+def test_request_size_limit():
     data = json.loads(load_fixture())
-    data["appointments"] *= 21
+    data["padding"] = "x" * (513 * 1024)
 
     event = make_event(
         "POST",
@@ -133,7 +133,7 @@ def test_schedule_size_limit():
 
     result = lambda_handler(event, None)
 
-    assert result["statusCode"] == 422
+    assert result["statusCode"] == 413
 
     body = json.loads(result["body"])
-    assert body["error"]["code"] == "SCHEDULE_TOO_LARGE"
+    assert body["error"]["code"] == "BODY_TOO_LARGE"

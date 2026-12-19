@@ -9,7 +9,8 @@ from pydantic import (
     model_validator,
 )
 
-MAX_SLOTS = 60
+MAX_REQUEST_BYTES = 512 * 1024
+MAX_RECORD_BYTES = 300 * 1024
 
 
 class Slot(BaseModel):
@@ -69,8 +70,6 @@ class Schedule(BaseModel):
         appointments = [a.appointment_id for a in self.appointments]
         all_slots = [a.slot for a in self.appointments] + self.available_slots
         slots = [slot.slot_id for slot in all_slots]
-        if len(slots) > MAX_SLOTS:
-            raise ValueError(f"Maximum {MAX_SLOTS} total slots allowed")
         participants = [a.participant_id for a in self.appointments]
 
         if len(appointments) != len(set(appointments)):

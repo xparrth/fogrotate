@@ -7,10 +7,9 @@ from pydantic import ValidationError
 
 from backend.demo_api import handle_demo
 from backend.matching_engine import recommend_exchanges
-from backend.models import MAX_SLOTS, Schedule
+from backend.models import MAX_REQUEST_BYTES, Schedule
 
-MAX_BODY_BYTES = 64 * 1024
-MAX_APPOINTMENTS = MAX_SLOTS
+MAX_BODY_BYTES = MAX_REQUEST_BYTES
 MAX_PROPOSALS = 20
 
 
@@ -59,16 +58,6 @@ def recommendations(event: dict) -> dict:
         data = json.loads(body)
     except json.JSONDecodeError:
         return error(400, "INVALID_JSON", "Request body must be valid JSON")
-
-    if isinstance(data, dict):
-        appointments = data.get("appointments")
-
-        if isinstance(appointments, list) and len(appointments) > MAX_APPOINTMENTS:
-            return error(
-                422,
-                "SCHEDULE_TOO_LARGE",
-                f"Maximum {MAX_APPOINTMENTS} appointments allowed",
-            )
 
     try:
         schedule = Schedule.model_validate(data)

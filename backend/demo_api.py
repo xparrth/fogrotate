@@ -21,7 +21,7 @@ from backend.database import (
     RecordNotFoundError,
 )
 from backend.matching_engine import recommend_exchanges
-from backend.models import MAX_SLOTS, Appointment, Schedule
+from backend.models import MAX_REQUEST_BYTES, Appointment, Schedule
 
 logger = logging.getLogger(__name__)
 DEMO_TIME = datetime(2026, 12, 20, 2, 30, tzinfo=UTC)
@@ -63,7 +63,7 @@ def parse_body(event: dict) -> dict:
     if not isinstance(body, str):
         raise DemoError(400, "INVALID_BODY", "JSON body required")
 
-    if len(body.encode("utf-8")) > 128 * 1024:
+    if len(body.encode("utf-8")) > MAX_REQUEST_BYTES * 2:
         raise DemoError(413, "BODY_TOO_LARGE", "Request is too large")
 
     try:
@@ -72,7 +72,7 @@ def parse_body(event: dict) -> dict:
                 body, validate=True
             ).decode("utf-8")
 
-        if len(body.encode("utf-8")) > 64 * 1024:
+        if len(body.encode("utf-8")) > MAX_REQUEST_BYTES:
             raise DemoError(413, "BODY_TOO_LARGE", "Request is too large")
         data = json.loads(body)
     except (ValueError, UnicodeError):
@@ -107,14 +107,10 @@ def session_view(store: DynamoStore, schedule_id: str) -> dict:
     schedule = Schedule.model_validate_json(record["document"])
     revision = int(record["revision"])
     mode = record.get("mode", "simulation")
-    proposals = recommend_exchanges(schedule)
-    if mode == "workspace":
-        now = datetime.now(UTC)
-        proposals = [
-            proposal for proposal in proposals
-            if all(datetime.fromisoformat(move.from_start) > now
-                   and datetime.fromisoformat(move.to_start) > now for move in proposal.moves)
-        ]
+    proposals = recommend_exchanges(schedule, datetime.now(UTC) if mode == "workspace" else None)
+    if mode == "workspace" and proposals:
+        rejected = store.rejected_proposals(schedule_id, revision)
+        proposals = [p for p in proposals if p.proposal_id not in rejected]
 
     return {
         "mode": mode,
@@ -196,7 +192,8 @@ def public_booking(store: DynamoStore, event: dict, method: str) -> tuple[int, d
     record, schedule = workspace_record(store, schedule_id)
     if not hmac.compare_digest(record.get("booking_hash") or "", digest):
         raise DemoError(401, "INVALID_LINK", "Invalid booking link")
-    slots = [slot for slot in schedule.available_slots if slot.starts_at > datetime.now(UTC)]
+    slots = sorted((slot for slot in schedule.available_slots if slot.starts_at > datetime.now(UTC)),
+                   key=lambda slot: (slot.starts_at, slot.resource_id))
     if method == "GET":
         return 200, {"available_slots": [slot.model_dump(mode="json") for slot in slots]}
     if method != "POST":
@@ -224,7 +221,8 @@ def public_booking(store: DynamoStore, event: dict, method: str) -> tuple[int, d
     schedule.appointments.append(appointment)
     hashes = dict(record.get("student_hashes", {}))
     hashes[participant] = hashlib.sha256(secret.encode()).hexdigest()
-    store.replace_schedule(schedule, record, hashes)
+    saved = store.replace_schedule(schedule, record, hashes)
+    appointment = next(a for a in saved.appointments if a.participant_id == participant)
     return 201, {"access_token": f"{schedule_id}.{secret}", "appointment": appointment.model_dump(mode="json")}
 
 
@@ -248,8 +246,8 @@ def student_portal(store: DynamoStore, event: dict, method: str) -> tuple[int, d
         schedule.appointments = [
             updated if a.participant_id == participant else a for a in schedule.appointments
         ]
-        store.replace_schedule(schedule, record)
-        appointment = updated
+        saved = store.replace_schedule(schedule, record)
+        appointment = next(a for a in saved.appointments if a.participant_id == participant)
     elif method != "GET":
         raise DemoError(405, "METHOD_NOT_ALLOWED", "Unsupported method")
     return 200, {"appointment": appointment.model_dump(mode="json")}
@@ -350,8 +348,6 @@ def handle_demo(event: dict, method: str, path: str):
                 raise DemoError(400, "INVALID_SCHEDULE", "Provide appointments and available slots")
             if not isinstance(data["appointments"], list) or not isinstance(data["available_slots"], list):
                 raise DemoError(400, "INVALID_SCHEDULE", "Expected appointment and slot lists")
-            if len(data["appointments"]) + len(data["available_slots"]) > MAX_SLOTS:
-                raise DemoError(422, "SCHEDULE_TOO_LARGE", f"Maximum {MAX_SLOTS} total slots")
             schedule = Schedule.model_validate({
                 "schedule_id": schedule_id,
                 "appointments": data["appointments"],

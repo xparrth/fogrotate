@@ -1,6 +1,8 @@
 import hashlib
 import json
+from collections import deque
 from dataclasses import asdict, dataclass
+from datetime import datetime
 
 from backend.models import Schedule
 
@@ -44,8 +46,8 @@ def find_cycles(
     graph: dict[str, set[str]],
     max_length: int = 3,
 ) -> list[tuple[str, ...]]:
-    if max_length not in (2, 3):
-        raise ValueError("Supported cycle lengths are 2 and 3")
+    if max_length < 2:
+        raise ValueError("A cycle must have at least two participants")
 
     cycles = []
 
@@ -72,13 +74,59 @@ def find_cycles(
     return cycles
 
 
-def recommend_exchanges(
-    schedule: Schedule,
-) -> list[ExchangeProposal]:
-    graph = build_graph(schedule)
-    cycles = find_cycles(graph)
+def recovery_cycles(graph: dict[str, set[str]], appointments) -> set[tuple[str, ...]]:
+    """Find shortest return paths from disrupted students without enumerating
+    exponentially many simple cycles. Keep up to eight alternatives per anchor.
+    """
+    reverse: dict[str, list[str]] = {node: [] for node in graph}
+    for source in sorted(graph):
+        for target in graph[source]:
+            reverse[target].append(source)
+    cycles = set()
+    for anchor in sorted(graph):
+        if not appointments[anchor].is_disrupted or not graph[anchor]:
+            continue
+        # A reverse BFS establishes a deterministic shortest return path to anchor.
+        next_hop = {anchor: anchor}
+        queue = deque([anchor])
+        remaining = set(graph[anchor])
+        while queue and remaining:
+            node = queue.popleft()
+            for predecessor in reverse[node]:
+                if predecessor not in next_hop:
+                    next_hop[predecessor] = node
+                    queue.append(predecessor)
+                    remaining.discard(predecessor)
+        choices = []
+        for neighbor in sorted(graph[anchor]):
+            if neighbor not in next_hop:
+                continue
+            path = [anchor, neighbor]
+            while next_hop[path[-1]] != anchor:
+                path.append(next_hop[path[-1]])
+            first = path.index(min(path))
+            cycle = tuple(path[first:] + path[:first])
+            recovered = sum(appointments[node].is_disrupted for node in cycle)
+            shift = sum(abs((appointments[node].slot.starts_at -
+                             appointments[cycle[(i + 1) % len(cycle)]].slot.starts_at
+                             ).total_seconds()) for i, node in enumerate(cycle))
+            choices.append((-recovered, len(cycle), shift, cycle))
+        cycles.update(choice[-1] for choice in sorted(choices)[:8])
+    return cycles
 
+
+def recommend_exchanges(
+    schedule: Schedule, now: datetime | None = None,
+) -> list[ExchangeProposal]:
+    if now is not None:
+        schedule = schedule.model_copy(update={
+            "appointments": [a for a in schedule.appointments if a.slot.starts_at > now],
+        })
     appointments = {a.appointment_id: a for a in schedule.appointments}
+    if not any(a.is_disrupted and a.allow_exchange for a in appointments.values()):
+        return []
+    graph = build_graph(schedule)
+    cycles = recovery_cycles(graph, appointments)
 
     proposals = []
 

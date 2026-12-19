@@ -26,11 +26,11 @@ export function StudentReview({ invite, baseUrl }: { invite: string; baseUrl: st
       {error && <div className="notice error" role="alert">{error}</div>}
       {!data ? <div className="empty">{pending ? <><LoaderCircle className="spin" size={32}/><h3>Loading your appointment</h3></> : <h3>Invitation unavailable</h3>}</div> : <>
         <h1>Hi, {data.studentName.split(' ')[0]}.</h1>
-        <p>Another student has been delayed by winter fog. Would you be willing to exchange your appointment time?</p>
-        <div className="student-time"><div><span>Current appointment</span><strong>{data.fromSlot}</strong></div><ArrowRight size={23}/><div><span>Proposed appointment</span><strong>{data.targetSlot}</strong></div></div>
+        <p>Please review the proposed appointment change.</p>
+        <div className="student-time"><div><span>Current appointment (IST)</span><strong>{data.fromSlot}</strong></div><ArrowRight size={23}/><div><span>Proposed appointment (IST)</span><strong>{data.targetSlot}</strong></div></div>
         <div className="notice compact"><ShieldCheck size={20}/> Your slot changes only if everyone approves and the office commits the exchange.</div>
         {data.decision === 'pending' && data.status === 'pending' ? <div className="student-choices"><button className="button secondary" disabled={pending} onClick={()=>decide('rejected')}>Keep my slot</button><button className="button primary" disabled={pending} onClick={()=>decide('approved')}>Accept new slot</button></div> : <div className={`notice ${data.status === 'rejected' ? 'warning' : 'success'}`}>{data.status === 'rejected' ? <XCircle size={20}/> : <CheckCircle2 size={20}/>} {data.status === 'committed' ? 'Exchange confirmed by the office.' : data.status === 'rejected' ? 'Exchange cancelled. Your original booking is unchanged.' : 'Your decision is recorded. The office will confirm the exchange.'}</div>}
-        <p className="review-privacy">Demo invitation · You can review only your own proposed move. No student accounts or real notifications are used.</p>
+        
       </>}
     </div>
   </div>

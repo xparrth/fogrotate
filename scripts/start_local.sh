@@ -6,6 +6,16 @@ cd "$(dirname "$0")/.."
 for tool in docker aws sam python; do
     command -v "$tool" >/dev/null || { echo "Missing $tool; see README.md"; exit 1; }
 done
+# SAM's Docker SDK does not always follow the active Docker CLI context.
+# On macOS, explicitly use the local Desktop socket when one is available.
+if [[ "$(uname -s)" == Darwin && -z "${DOCKER_HOST:-}" ]]; then
+    docker_socket="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
+    if [[ "$docker_socket" == unix://* && -S "${docker_socket#unix://}" ]]; then
+        export DOCKER_HOST="$docker_socket"
+    elif [[ -S "$HOME/.docker/run/docker.sock" ]]; then
+        export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock"
+    fi
+fi
 docker info >/dev/null 2>&1 || { echo "Start Docker Desktop first."; exit 1; }
 
 # Keep actual AWS accounts, config, and credentials out of this process.
