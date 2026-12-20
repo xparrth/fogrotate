@@ -34,7 +34,7 @@ export default function App() {
   const student = params.get('student')
   if (invitation) return <StudentReview invite={invitation} baseUrl={params.get('api') || initialUrl}/>
   if (booking || student) return <StudentPortal base={params.get('api') || initialUrl} bookingToken={booking ?? undefined} studentToken={student ?? undefined}/>
-  if (new URLSearchParams(window.location.search).has('workspace')) return <Workspace base={initialUrl || '/'}/>
+  if (new URLSearchParams(window.location.search).has('workspace')) return <Workspace base={new URLSearchParams(window.location.search).get('api') || initialUrl || '/'}/>
   return <Dashboard/>
 }
 
@@ -68,8 +68,10 @@ function Dashboard() {
 
   useEffect(() => {
     let active = true
-    fetchLiveVisibility().then(info => { if (active) setWeather(info) })
-    return () => { active = false }
+    const refresh=()=>fetchLiveVisibility().then(info => { if (active) setWeather(info) })
+    void refresh()
+    const timer=setInterval(refresh,300000)
+    return () => { active = false;clearInterval(timer) }
   }, [])
 
   const clear = () => {
@@ -232,7 +234,7 @@ function Dashboard() {
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand"><div className="brand-icon"><CloudFog size={25} strokeWidth={2}/></div><div><strong>FogRotate</strong><span>Campus scheduling</span></div></div>
-          <div className="header-actions"><a className="button primary" href="?workspace=1">Manage appointments</a>
+          <div className="header-actions"><a className="button primary" href={`?workspace=1&${new URLSearchParams({api:apiUrl.trim()||'/'})}`}>Manage appointments</a>
             <button className="runtime" onClick={() => setSettings(!settings)} aria-expanded={settings} disabled={!!busy}><Database size={15}/><span>{awsMode ? apiUrl.trim() === '/' ? 'AWS SAM Local' : 'AWS API' : 'Browser simulator'}</span><ChevronDown size={14}/></button>
             <button className="button ghost" onClick={clear} disabled={!!busy}><RotateCcw size={16}/> Reset demo</button>
           </div>

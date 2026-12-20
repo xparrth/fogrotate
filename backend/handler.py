@@ -1,8 +1,11 @@
 import base64
 import binascii
 import json
+import os
 from dataclasses import asdict
 
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import ValidationError
 
 from backend.demo_api import handle_demo
@@ -107,6 +110,14 @@ def lambda_handler(event: dict, context) -> dict:
         status, body = handle_demo(event, method, path)
         return response(status, body)
 
+    if path == "/api/v1/ready" and method == "GET":
+        try:
+            client = boto3.client("dynamodb", endpoint_url=os.getenv("FOGROTATE_DYNAMODB_ENDPOINT") or None)
+            client.describe_table(TableName=os.environ["FOGROTATE_TABLE"])
+            return response(200, {"status": "ready"})
+        except (ClientError, BotoCoreError, KeyError):
+            return error(503, "DATABASE_UNAVAILABLE", "Database is not ready")
+
     if path == "/api/v1/health" and method == "GET":
         return response(
             200,
@@ -120,7 +131,7 @@ def lambda_handler(event: dict, context) -> dict:
     if path == "/api/v1/recommendations" and method == "POST":
         return recommendations(event)
 
-    if path in ("/api/v1/health", "/api/v1/recommendations"):
+    if path in ("/api/v1/health", "/api/v1/ready", "/api/v1/recommendations"):
         return error(
             405,
             "METHOD_NOT_ALLOWED",

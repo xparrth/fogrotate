@@ -45,8 +45,8 @@ export interface AwsSessionData {
 
 const DEMO_PROFILES: Record<string, { name: string; roll: string; purpose: string }> = {
   P1: { name: 'Aarav Sharma', roll: '2025IMG014', purpose: 'Document Verification' },
-  P2: { name: 'Diya Nair', roll: '2025BEE029', purpose: 'Scholarship Clearance' },
-  P3: { name: 'Kabir Verma', roll: '2025BMS041', purpose: 'Transcript Attestation' },
+  P2: { name: 'Diya Nair', roll: '2025BEE029', purpose: 'Document Verification' },
+  P3: { name: 'Kabir Verma', roll: '2025BMS041', purpose: 'Document Verification' },
 }
 
 function formatSlotTime(iso: string): string {
@@ -166,7 +166,7 @@ export async function fetchLiveVisibility(): Promise<WeatherInfo> {
   try {
     const url =
       'https://api.open-meteo.com/v1/forecast?latitude=28.6139&longitude=77.2090&current=temperature_2m,visibility'
-    const res = await fetch(url)
+    const res = await fetch(url,{signal:AbortSignal.timeout(10000)})
     if (!res.ok) throw new Error('weather fetch failed')
 
     const data = await res.json()
@@ -433,7 +433,7 @@ export interface StudentReviewData {
   fromSlot: string
   targetSlot: string
   decision: 'pending' | 'approved' | 'rejected'
-  status: 'pending' | 'approved' | 'rejected' | 'committed'
+  status: 'pending' | 'approved' | 'rejected' | 'committed' | 'cancelled' | 'expired'
 }
 
 export async function getStudentReview(

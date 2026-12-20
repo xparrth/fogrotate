@@ -93,16 +93,27 @@ def validate_proposal_id(value) -> str:
     return value
 
 
-def proposal_view(record: dict) -> dict:
+def proposal_view(record: dict, store=None, schedule_id=None) -> dict:
+    status = record["status"]
+    if store and status in ("pending", "approved"):
+        current = store.schedule_record(schedule_id)
+        if current.get("mode") == "workspace":
+            try:
+                store.proposal_schedule(record, Schedule.model_validate_json(current["document"]), datetime.now(UTC))
+            except (ConflictError, ValidationError):
+                status = "expired"
     return {
         "proposal": json.loads(record["proposal_json"]),
-        "status": record["status"],
+        "status": status,
         "decisions": record["decisions"],
         "revision": int(record["revision"]),
+        "created_at": record.get("created_at"),
+        "committed_at": record.get("committed_at"),
+        "decision_audit": record.get("decision_audit", {}),
     }
 
 
-def session_view(store: DynamoStore, schedule_id: str) -> dict:
+def session_view(store: DynamoStore, schedule_id: str, offset: int = 0) -> dict:
     record = store.schedule_record(schedule_id)
     schedule = Schedule.model_validate_json(record["document"])
     revision = int(record["revision"])
@@ -117,14 +128,17 @@ def session_view(store: DynamoStore, schedule_id: str) -> dict:
         "simulated_time": DEMO_TIME.isoformat() if mode == "simulation" else None,
         "schedule": schedule.model_dump(mode="json"),
         "revision": revision,
+        "booking_history": record.get("booking_history", []),
         "disrupted_count": sum(
             appointment.is_disrupted
             for appointment in schedule.appointments
         ),
         "proposal_count": len(proposals),
+        "recommendations_offset": offset,
+        "recommendations_next": offset + 30 if offset + 30 < len(proposals) else None,
         "recommendations": [
             asdict(proposal)
-            for proposal in proposals[:20]
+            for proposal in proposals[offset:offset+30]
         ],
     }
 
@@ -187,7 +201,7 @@ def capability(event: dict) -> tuple[str, str]:
     return match[1], hashlib.sha256(match[2].encode()).hexdigest()
 
 
-def public_booking(store: DynamoStore, event: dict, method: str) -> tuple[int, dict]:
+def public_booking(store: DynamoStore, event: dict, method: str, retries: int = 2) -> tuple[int, dict]:
     schedule_id, digest = capability(event)
     record, schedule = workspace_record(store, schedule_id)
     if not hmac.compare_digest(record.get("booking_hash") or "", digest):
@@ -201,17 +215,26 @@ def public_booking(store: DynamoStore, event: dict, method: str) -> tuple[int, d
     data = parse_body(event)
     name = data.get("student_name")
     allow = data.get("allow_exchange", False)
+    student_id = data.get("student_id")
+    if student_id is not None and (not isinstance(student_id, str) or not 1 <= len(student_id.strip()) <= 80):
+        raise DemoError(400, "INVALID_BOOKING", "Enter a valid student ID")
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or type(allow) is not bool:
         raise DemoError(400, "INVALID_BOOKING", "Enter a name and exchange preference")
     slot = next((slot for slot in slots if slot.slot_id == data.get("slot_id")), None)
     if slot is None:
         raise ConflictError("Slot is no longer available")
+    identity = student_id.strip() if student_id else name.strip().casefold()
+    if any((a.student_id or a.student_name or "").strip().casefold() == identity.casefold()
+           and a.slot.service_id.strip().casefold() == slot.service_id.strip().casefold()
+           and a.slot.starts_at > datetime.now(UTC) for a in schedule.appointments):
+        raise ConflictError("An appointment for this student and service already exists")
     participant = secrets.token_hex(12)
     secret = secrets.token_urlsafe(32)
     appointment = Appointment(
         appointment_id=secrets.token_hex(12),
         participant_id=participant,
         student_name=name.strip(),
+        student_id=identity,
         slot=slot,
         earliest_start=slot.starts_at,
         latest_start=slot.starts_at,
@@ -221,7 +244,12 @@ def public_booking(store: DynamoStore, event: dict, method: str) -> tuple[int, d
     schedule.appointments.append(appointment)
     hashes = dict(record.get("student_hashes", {}))
     hashes[participant] = hashlib.sha256(secret.encode()).hexdigest()
-    saved = store.replace_schedule(schedule, record, hashes)
+    try:
+        saved = store.replace_schedule(schedule, record, hashes)
+    except ConflictError:
+        if retries and int(store.schedule_record(schedule_id)["revision"]) != int(record["revision"]):
+            return public_booking(store, event, method, retries-1)
+        raise
     appointment = next(a for a in saved.appointments if a.participant_id == participant)
     return 201, {"access_token": f"{schedule_id}.{secret}", "appointment": appointment.model_dump(mode="json")}
 
@@ -238,10 +266,22 @@ def student_portal(store: DynamoStore, event: dict, method: str) -> tuple[int, d
     appointment = next(a for a in schedule.appointments if a.participant_id == participant)
     if method == "POST":
         data = parse_body(event)
-        if set(data) != {"earliest_start", "latest_start", "allow_exchange"}:
+        if data.get("cancel") is True:
+            if type(data.get("version")) is not int or data["version"] != appointment.version:
+                raise ConflictError("Appointment changed; reload before cancelling")
+            if appointment.slot.starts_at <= datetime.now(UTC):
+                raise ConflictError("Appointment already started")
+            schedule.appointments = [a for a in schedule.appointments if a.participant_id != participant]
+            schedule.available_slots.append(appointment.slot)
+            store.replace_schedule(schedule, record)
+            return 200, {"cancelled": True}
+        if set(data) != {"earliest_start", "latest_start", "allow_exchange", "version"}:
             raise DemoError(400, "INVALID_REPORT", "Provide your availability and exchange preference")
         if type(data["allow_exchange"]) is not bool:
             raise DemoError(400, "INVALID_REPORT", "Invalid exchange preference")
+        version = data.pop("version", None)
+        if type(version) is not int or version != appointment.version:
+            raise ConflictError("Appointment changed; reload before saving")
         updated = Appointment.model_validate({**appointment.model_dump(), **data})
         schedule.appointments = [
             updated if a.participant_id == participant else a for a in schedule.appointments
@@ -261,9 +301,7 @@ def student_review(store: DynamoStore, event: dict, method: str) -> tuple[int, d
         raise DemoError(401, "INVALID_INVITE", "Valid student invite required")
     schedule_id, proposal_id, secret = match.groups()
     record = store.get_proposal(schedule_id, proposal_id)
-    schedule, revision = store.get_schedule(schedule_id)
-    if record["status"] != "committed" and int(record["schedule_revision"]) != revision:
-        raise ConflictError("Schedule changed; request a new exchange")
+    schedule, _ = store.get_schedule(schedule_id)
     digest = hashlib.sha256(secret.encode()).hexdigest()
     participant = next(
         (key for key, value in record.get("invitation_hashes", {}).items()
@@ -289,7 +327,7 @@ def student_review(store: DynamoStore, event: dict, method: str) -> tuple[int, d
         "from_start": move["from_start"],
         "to_start": move["to_start"],
         "decision": record["decisions"][participant],
-        "proposal_status": record["status"],
+        "proposal_status": proposal_view(record, store, schedule_id)["status"],
     }
 
 
@@ -326,7 +364,10 @@ def handle_demo(event: dict, method: str, path: str):
         schedule_id = authenticated_session(event)
 
         if method == "GET" and path == "/api/v1/demo/session":
-            return 200, session_view(store, schedule_id)
+            offset = int((event.get("queryStringParameters") or {}).get("offset", "0"))
+            if offset < 0:
+                raise DemoError(400, "INVALID_OFFSET", "Invalid recommendation page")
+            return 200, session_view(store, schedule_id, offset)
 
         if method == "GET" and path == "/api/v1/demo/proposal":
             query = event.get("queryStringParameters") or {}
@@ -337,11 +378,17 @@ def handle_demo(event: dict, method: str, path: str):
 
             record = store.get_proposal(schedule_id, proposal_id)
 
-            return 200, proposal_view(record)
+            return 200, proposal_view(record, store, schedule_id)
+
+        if method == "GET" and path == "/api/v1/demo/history":
+            records = sorted(store.history(schedule_id), key=lambda p: p.get("created_at", ""), reverse=True)
+            offset = max(0, int((event.get("queryStringParameters") or {}).get("offset", "0")))
+            return 200, {"proposals": [proposal_view(p, store, schedule_id) for p in records[offset:offset+50]],
+                         "next_offset": offset+50 if offset+50 < len(records) else None}
 
         if method == "POST" and path == "/api/v1/demo/schedule":
             data = parse_body(event)
-            record, _ = workspace_record(store, schedule_id)
+            record, previous = workspace_record(store, schedule_id)
             if type(data.get("revision")) is not int or data["revision"] != int(record["revision"]):
                 raise ConflictError("Schedule changed; refresh before editing")
             if set(data) != {"revision", "appointments", "available_slots"}:
@@ -355,8 +402,26 @@ def handle_demo(event: dict, method: str, path: str):
             })
             if any(not a.student_name or not a.student_name.strip() for a in schedule.appointments):
                 raise DemoError(400, "INVALID_SCHEDULE", "Every booking needs a student name")
+            existing = {s.slot_id: s for s in previous.available_slots + [a.slot for a in previous.appointments]}
+            for current in schedule.available_slots + [a.slot for a in schedule.appointments]:
+                if current.starts_at <= datetime.now(UTC) and existing.get(current.slot_id) != current:
+                    raise DemoError(422, "PAST_SLOT", "New or changed appointments must be in the future")
             store.replace_schedule(schedule, record)
             return 200, session_view(store, schedule_id)
+
+        if method == "POST" and path == "/api/v1/demo/booking-link":
+            data = parse_body(event)
+            record, _ = workspace_record(store, schedule_id)
+            if data.get("revision") != int(record["revision"]):
+                raise ConflictError("Schedule changed; refresh first")
+            secret = secrets.token_urlsafe(32)
+            revision = int(record["revision"])
+            record.update(booking_hash=hashlib.sha256(secret.encode()).hexdigest(), revision=revision+1)
+            record.pop("expires_at", None)
+            store.conditional_put(record, ConditionExpression="#rev = :expected",
+                                  ExpressionAttributeNames={"#rev": "revision"},
+                                  ExpressionAttributeValues={":expected": {"N": str(revision)}})
+            return 200, {"booking_token": f"{schedule_id}.{secret}", **session_view(store, schedule_id)}
 
         if method == "POST" and path == "/api/v1/demo/student-link":
             data = parse_body(event)
@@ -390,7 +455,10 @@ def handle_demo(event: dict, method: str, path: str):
                     key: hashlib.sha256(value.encode()).hexdigest()
                     for key, value in secrets_by_participant.items()
                 }
-                record = store.create_proposal(schedule_id, proposal_id, hashes)
+                if data.get("reissue") is True:
+                    record = store.reissue_invites(schedule_id, proposal_id, hashes)
+                else:
+                    record = store.create_proposal(schedule_id, proposal_id, hashes)
                 return 201, {
                     **proposal_view(record),
                     "invitations": {
@@ -399,7 +467,12 @@ def handle_demo(event: dict, method: str, path: str):
                     },
                 }
 
+            if path == "/api/v1/demo/cancel-proposal":
+                return 200, proposal_view(store.cancel_proposal(schedule_id, proposal_id))
+
             if path == "/api/v1/demo/decisions":
+                if store.schedule_record(schedule_id).get("mode") == "workspace":
+                    raise DemoError(403, "STUDENT_CONSENT_REQUIRED", "Students must decide through their review links")
                 participant_id = data.get("participant_id")
                 decision = data.get("decision")
 
@@ -414,7 +487,7 @@ def handle_demo(event: dict, method: str, path: str):
                     schedule_id,
                     proposal_id,
                     participant_id,
-                    decision,
+                    decision, actor="demo-admin",
                 )
 
                 return 200, proposal_view(record)

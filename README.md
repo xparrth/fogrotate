@@ -64,11 +64,17 @@ The three-person quick demo remains available independently.
 ## What we built
 
 - **Weather-aware dashboard:** Delhi NCR visibility and temperature from [Open-Meteo](https://open-meteo.com/), a labelled fog simulation, availability windows, recovery metrics and an event log.
-- **Directed graph matching:** an edge A → B means A can attend B's current slot. The Python engine checks availability, service, resource, duration and exchange eligibility; a reverse breadth-first search finds feasible return paths of arbitrary length without enumerating exponentially many simple cycles. Up to eight alternatives per disrupted participant are ranked, with rotational duplicates removed.
+- **Directed graph matching:** an edge A → B means A can attend B's current slot. The Python engine checks availability, service, resource, duration and exchange eligibility; reverse breadth-first search discovers feasible long return paths, supplemented by bounded simple-cycle enumeration to discover longer alternatives and higher-recovery cycles. Compatible existing open slots are also considered. The search is deterministic but bounded; it does not claim a global optimum for arbitrarily large schedules.
 - **Ranked recommendations:** prioritise the number of disrupted appointments recovered, then fewer moves, then smaller total time shifts. Cycles that recover nobody are discarded.
 - **Consent before commitment:** participant-scoped, expiring bearer invitations provide a separate student review screen. Only the assigned move is returned and only that participant can decide with the invitation. Secrets are stored as hashes. A rejection or incomplete approval blocks the exchange.
 - **Atomic exchange:** the backend recomputes feasibility, checks appointment times, validates unique slots and non-overlapping resource bookings and uses DynamoDB conditional transactions to update the schedule and proposal together. Concurrent or stale changes cannot overwrite a newer revision.
-- **Isolated demo sessions:** bearer tokens separate sessions; expiring records and a fixed synthetic fixture make demonstrations repeatable. The office workspace and recommendation API accept user-defined schedules. Workspace records include bookings, open slots and hashed access capabilities.
+- **Isolated demo sessions:** bearer tokens separate sessions; expiring records and a fixed synthetic fixture make demonstrations repeatable. The office workspace persists until explicitly removed from the database; only quick-demo records expire automatically. The office workspace and recommendation API accept user-defined schedules. Workspace records include bookings, open slots and hashed access capabilities.
+
+### Review and manage a schedule
+
+- The office can export a private recovery key, restore a workspace, rotate the booking link, cancel proposals and view recent exchange/removal history. Student links can be reissued explicitly.
+- Students can cancel future bookings or update availability with a version check. An unrelated edit no longer revokes valid approvals; a change to a participating appointment still does.
+- A compatible open slot is a one-person recovery proposal. It requires consent and moves the original slot back into inventory, without creating capacity.
 
 ## How it runs on AWS
 
@@ -121,15 +127,15 @@ Open **http://localhost:5173**; the header should say **AWS SAM Local**.
 
 1. Select **09:40 AM** and click **Report fog delay**.
 2. Click **Find safe exchange** to generate the three-way proposal.
-3. Open a student's review link in a new tab, accept the move, then refresh consent in the office dashboard. Repeat for each student, or use the clearly labelled administrator demo shortcuts.
+3. Open a student's review link in a new tab, accept the move, then refresh consent in the office dashboard. Repeat for each student, or use the explicitly labelled administrator shortcuts in the quick demo only. Ordinary office workspaces require student review links.
 4. Click **Commit atomic exchange**, then **Verify saved schedule** and download the receipt.
 5. Reset and try 09:20 AM for a two-way exchange or 10:00 AM for the safe no-match outcome.
 
-The script packages the Lambda, starts DynamoDB Local and creates the table; SAM listens on port 3000 and Vite proxies API requests. The first run pulls container images. Dummy credentials keep the local runner separate from your AWS account. To stop, press Ctrl+C in both terminals and run `docker compose -f compose.local.yaml down` from the root. Local database data is in-memory.
+The script packages the Lambda, starts DynamoDB Local and creates the table; SAM listens on port 3000 and Vite proxies API requests. The first run pulls container images. Dummy credentials keep the local runner separate from your AWS account. To stop, press Ctrl+C in both terminals and run `docker compose -f compose.local.yaml down` from the root. Local database data persists in a named Docker volume. Do not run `docker compose down -v` unless you intend to delete it. Upgrading from the previous in-memory container starts a new local database; old in-memory records do not migrate automatically.
 
 ## Verification
 
-**59 backend tests passed**, covering schedule validation, matching, proposal/consent state, stale revisions and transaction behaviour. Frontend production build and lint also passed.
+**70 backend tests passed**, covering schedule validation, matching, proposal/consent state, stale revisions and transaction behaviour. Frontend production build and lint also passed.
 
 The original three-way end-to-end smoke test passed on AWS SAM Local and DynamoDB Local. The expanded smoke test below exercises the upgraded workflow; it also passed against the Lambda handler served over HTTP with Moto-backed DynamoDB. Run it against SAM Local on your machine:
 
@@ -147,6 +153,8 @@ PASS: actual frontend sample through HTTP API, 10-person atomic recovery, studen
 ```
 
 The backend integration suite also covers schedule sizes above 60 (125 appointments), exchanges of 10, 17 and 80 participants, stale approval races, and rejected-cycle suppression. This is functional verification, not a concurrent load benchmark.
+
+The additional audit regressions cover a three-person alternative after refusal, a six-student optimum counterexample, randomized small-schedule comparisons against exhaustive enumeration, persistent workspaces, idempotent commit, readiness checks and student-only consent. The HTTP smoke test can also run against a test-only Moto adapter: `PYTHONPATH=. python scripts/test_http_moto.py`. Do not expose the adapter publicly.
 
 Run the automated suite:
 
@@ -179,12 +187,14 @@ bash scripts/build_lambda.sh
 sam deploy --guided
 ```
 
-Set the frontend backend URL to the stack's `ApiUrl`. The template uses cloud DynamoDB by default; cloud usage may incur charges.
+Set the frontend backend URL to the stack's `ApiUrl` and configure the actual frontend origin. `EnableBackups=true` enables optional DynamoDB point-in-time recovery; it is off by default because it may incur additional charges. The template uses cloud DynamoDB by default; cloud usage may incur charges.
 
-This is a hackathon prototype, not a live university booking integration. The quick demo intentionally uses three synthetic participants and a simulated disruption; the office workspace supports user-entered synthetic bookings, open-slot inventory and reported availability. the live weather feed provides context rather than predicting individual travel delays. Booking, appointment and review links are scoped capabilities, not real identity verification or notifications; administrator demo shortcuts are provided. Anyone with a student link can use that specific capability until expiry. No real students or production records are used. The browser-only mode is available separately and does not use AWS.
+This is a hackathon prototype, not a live university booking integration. The quick demo intentionally uses three synthetic participants and a simulated disruption; the office workspace supports user-entered synthetic bookings, open-slot inventory and reported availability. The live weather feed provides context rather than predicting individual travel delays. Booking, appointment and review links are scoped capabilities, not verified institutional identity or notification delivery. Student IDs are self-reported. Administrator demo shortcuts are available only in the quick demo; ordinary office workspaces require participant review links. Protect recovery-key files and private links; replace a link to revoke the old one. No real students or production records are used. The browser-only mode is available separately and does not use AWS.
 
 
 ## Submission notes
+
+- [Audit resolution and remaining boundaries](docs/audit-resolution.md)
 
 - [Three-minute demonstration outline](docs/demo.md)
 - [Technical questions and limitations](docs/judges-faq.md)

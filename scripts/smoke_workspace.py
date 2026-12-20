@@ -33,7 +33,7 @@ def run():
         "allow_exchange": True,
     })
     call("POST", prefix + "student", 200, booked["access_token"], {
-        "earliest_start": time(1), "latest_start": time(2), "allow_exchange": True,
+        "earliest_start": time(1), "latest_start": time(2), "allow_exchange": True, "version": booked["appointment"]["version"],
     })
     current = call("GET", prefix + "session", 200, admin)
     assert current["disrupted_count"] == 1

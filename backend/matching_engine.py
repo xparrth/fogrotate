@@ -16,6 +16,7 @@ class ExchangeMove:
     from_start: str
     to_start: str
     expected_version: int
+    target_fingerprint: str = ""
 
 
 @dataclass(frozen=True)
@@ -112,25 +113,62 @@ def recovery_cycles(graph: dict[str, set[str]], appointments) -> set[tuple[str, 
                              ).total_seconds()) for i, node in enumerate(cycle))
             choices.append((-recovered, len(cycle), shift, cycle))
         cycles.update(choice[-1] for choice in sorted(choices)[:8])
+    # Enumerate simple alternatives in small connected groups, and bound work
+    # per disrupted anchor for large/dense schedules. The BFS baseline above
+    # remains available even when the enumeration budget is exhausted.
+    budget = 24000
+    for anchor in sorted(graph):
+        if budget <= 0:
+            break
+        if not appointments[anchor].is_disrupted:
+            continue
+        stack = [(anchor, (anchor,))]
+        explored = 0
+        while stack and explored < 4000 and budget > 0:
+            node, path = stack.pop()
+            explored += 1
+            budget -= 1
+            if len(path) > 1 and anchor in graph[node]:
+                first = path.index(min(path))
+                cycles.add(path[first:] + path[:first])
+            for neighbor in sorted(graph[node], reverse=True):
+                if neighbor not in path and (len(path) < 12 or len(graph[node]) == 1):
+                    stack.append((neighbor, path + (neighbor,)))
+            if len(cycles) >= 4000:
+                break
     return cycles
+
+
+def fingerprint(slot) -> str:
+    return hashlib.sha256(slot.model_dump_json().encode()).hexdigest()
 
 
 def recommend_exchanges(
     schedule: Schedule, now: datetime | None = None,
 ) -> list[ExchangeProposal]:
+    full_schedule = schedule
     if now is not None:
         schedule = schedule.model_copy(update={
             "appointments": [a for a in schedule.appointments if a.slot.starts_at > now],
         })
     appointments = {a.appointment_id: a for a in schedule.appointments}
-    if not any(a.is_disrupted and a.allow_exchange for a in appointments.values()):
+    if not any(a.is_disrupted and a.allow_exchange for a in full_schedule.appointments):
         return []
     graph = build_graph(schedule)
     cycles = recovery_cycles(graph, appointments)
 
     proposals = []
+    identities = [a.student_id.strip().casefold() for a in full_schedule.appointments if a.student_id]
+    shared_identity = len(identities) != len(set(identities))
 
-    for cycle in cycles:
+    candidates = [(cycle, None) for cycle in cycles]
+    appointments = {a.appointment_id: a for a in full_schedule.appointments}
+    for a in appointments.values():
+        if a.is_disrupted:
+            candidates.extend(((a.appointment_id,), slot) for slot in schedule.available_slots
+                              if (now is None or slot.starts_at > now) and a.can_accept(slot))
+
+    for cycle, open_target in candidates:
         recovered = sum(
             appointments[appointment_id].is_disrupted for appointment_id in cycle
         )
@@ -145,9 +183,9 @@ def recommend_exchanges(
             source = appointments[appointment_id]
 
             target_id = cycle[(index + 1) % len(cycle)]
-            target = appointments[target_id]
+            target = open_target or appointments[target_id].slot
 
-            shift = abs((target.slot.starts_at - source.slot.starts_at).total_seconds())
+            shift = abs((target.starts_at - source.slot.starts_at).total_seconds())
 
             total_shift += int(shift)
 
@@ -156,10 +194,11 @@ def recommend_exchanges(
                     appointment_id=source.appointment_id,
                     participant_id=source.participant_id,
                     from_slot_id=source.slot.slot_id,
-                    to_slot_id=target.slot.slot_id,
+                    to_slot_id=target.slot_id,
                     from_start=source.slot.starts_at.isoformat(),
-                    to_start=target.slot.starts_at.isoformat(),
+                    to_start=target.starts_at.isoformat(),
                     expected_version=source.version,
+                    target_fingerprint=fingerprint(target),
                 )
             )
 
@@ -173,6 +212,21 @@ def recommend_exchanges(
 
         proposal_id = hashlib.sha256(identity.encode()).hexdigest()
 
+        # Do not present a cycle which creates a conflicting second booking
+        # for a student with more than one appointment.
+        if shared_identity:
+            all_slots = {a.slot.slot_id: a.slot for a in full_schedule.appointments}
+            all_slots.update({slot.slot_id: slot for slot in schedule.available_slots})
+            replacements = {m.appointment_id: all_slots[m.to_slot_id] for m in moves}
+            check = [a.model_copy(update={"slot": replacements.get(a.appointment_id, a.slot)})
+                     for a in full_schedule.appointments]
+            open_slots = schedule.available_slots
+            if open_target:
+                open_slots = [slot for slot in open_slots if slot.slot_id != open_target.slot_id] + [appointments[cycle[0]].slot]
+            try:
+                Schedule.model_validate({"schedule_id": schedule.schedule_id, "appointments": check, "available_slots": open_slots})
+            except ValueError:
+                continue
         proposals.append(
             ExchangeProposal(
                 proposal_id=proposal_id,

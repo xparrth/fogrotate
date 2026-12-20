@@ -20,3 +20,6 @@ main{max-width:1260px;margin:auto;padding:28px 26px 20px}.page-title{display:fle
 .large-cycle li { padding: 6px 0; }
 .cycle-graph.expanded svg { max-height: none; }
 .workspace-grid .consent-row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+
+.scrollable-cycle { overflow: auto; max-height: 540px; }
+.workspace-form textarea, .panel textarea { width: 100%; min-height: 76px; padding: 9px; border: 1px solid var(--border); border-radius: 8px; font: inherit; }

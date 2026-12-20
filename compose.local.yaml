@@ -1,12 +1,17 @@
 name: fogrotate-local
 services:
   dynamodb:
-    image: amazon/dynamodb-local:latest
-    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
+    image: ${DYNAMODB_LOCAL_IMAGE:-amazon/dynamodb-local:latest}
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/home/dynamodblocal/data"]
+    user: root
+    volumes:
+      - dynamodb-data:/home/dynamodblocal/data
     ports:
       - "127.0.0.1:8000:8000"
     networks:
       - runtime
+volumes:
+  dynamodb-data:
 networks:
   runtime:
     name: fogrotate-local-runtime

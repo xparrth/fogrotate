@@ -53,6 +53,6 @@ if ! ddb describe-table --table-name fogrotate-local >/dev/null 2>&1; then
 fi
 
 bash scripts/build_lambda.sh
-echo "Local API: http://127.0.0.1:3000 (Ctrl+C stops SAM)"
+echo "Starting SAM on http://127.0.0.1:3000; wait for SAM to report the listener (Ctrl+C stops SAM)"
 exec sam local start-api --template template.yaml --env-vars config/sam-local.json \
     --region ap-south-1 --docker-network fogrotate-local-runtime --host 127.0.0.1 --port 3000

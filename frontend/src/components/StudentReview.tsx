@@ -7,13 +7,15 @@ export function StudentReview({ invite, baseUrl }: { invite: string; baseUrl: st
   const [data, setData] = useState<StudentReviewData | null>(null)
   const [pending, setPending] = useState(true)
   const [error, setError] = useState('')
+  const [refresh,setRefresh]=useState(0)
   useEffect(() => {
     let active = true
     getStudentReview(baseUrl, invite).then(result => { if (active) setData(result) }).catch(e => {
       if (active) setError(e instanceof Error ? e.message : 'Invitation unavailable')
     }).finally(() => { if (active) setPending(false) })
     return () => { active = false }
-  }, [baseUrl, invite])
+  }, [baseUrl, invite, refresh])
+  useEffect(()=>{const reload=()=>setRefresh(n=>n+1);window.addEventListener('focus',reload);const timer=window.setInterval(reload,15000);return()=>{clearInterval(timer);window.removeEventListener('focus',reload)}},[])
   const decide = async (decision: 'approved' | 'rejected') => {
     setPending(true); setError('')
     try { setData(await getStudentReview(baseUrl, invite, decision)) }
@@ -29,7 +31,7 @@ export function StudentReview({ invite, baseUrl }: { invite: string; baseUrl: st
         <p>Please review the proposed appointment change.</p>
         <div className="student-time"><div><span>Current appointment (IST)</span><strong>{data.fromSlot}</strong></div><ArrowRight size={23}/><div><span>Proposed appointment (IST)</span><strong>{data.targetSlot}</strong></div></div>
         <div className="notice compact"><ShieldCheck size={20}/> Your slot changes only if everyone approves and the office commits the exchange.</div>
-        {data.decision === 'pending' && data.status === 'pending' ? <div className="student-choices"><button className="button secondary" disabled={pending} onClick={()=>decide('rejected')}>Keep my slot</button><button className="button primary" disabled={pending} onClick={()=>decide('approved')}>Accept new slot</button></div> : <div className={`notice ${data.status === 'rejected' ? 'warning' : 'success'}`}>{data.status === 'rejected' ? <XCircle size={20}/> : <CheckCircle2 size={20}/>} {data.status === 'committed' ? 'Exchange confirmed by the office.' : data.status === 'rejected' ? 'Exchange cancelled. Your original booking is unchanged.' : 'Your decision is recorded. The office will confirm the exchange.'}</div>}
+        {(data.status === 'pending' || data.status === 'approved') && data.decision !== 'rejected' ? <div className="student-choices"><button className="button secondary" disabled={pending} onClick={()=>decide('rejected')}>Keep my slot</button><button className="button primary" disabled={pending||data.decision==='approved'} onClick={()=>decide('approved')}>{data.decision==='approved'?'Approved':'Accept new slot'}</button></div> : <div className={`notice ${['rejected','cancelled','expired'].includes(data.status) ? 'warning' : 'success'}`}>{data.status === 'rejected' ? <XCircle size={20}/> : <CheckCircle2 size={20}/>} {data.status === 'committed' ? 'Exchange confirmed by the office.' : ['rejected','cancelled','expired'].includes(data.status) ? 'Exchange closed. Your original booking is unchanged.' : 'Your decision is recorded. The office will confirm the exchange.'}</div>}
         
       </>}
     </div>

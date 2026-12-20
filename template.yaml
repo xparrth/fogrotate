@@ -9,6 +9,14 @@ Parameters:
     Type: String
     Default: 'http://localhost:5173'
 
+  EnableBackups:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+
+Conditions:
+  BackupsEnabled: !Equals [!Ref EnableBackups, "true"]
+
 Resources:
 
   FogRotateTable:
@@ -28,6 +36,8 @@ Resources:
         - AttributeName: sk
           KeyType: RANGE
 
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [BackupsEnabled, true, false]
       TimeToLiveSpecification:
         AttributeName: expires_at
         Enabled: true
@@ -54,8 +64,8 @@ Resources:
           - Authorization
 
       DefaultRouteSettings:
-        ThrottlingBurstLimit: 5
-        ThrottlingRateLimit: 2
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 25
 
       AccessLogSettings:
         DestinationArn: !GetAtt ApiAccessLogs.Arn
@@ -75,8 +85,8 @@ Resources:
       Architectures:
         - x86_64
 
-      MemorySize: 256
-      Timeout: 15
+      MemorySize: 512
+      Timeout: 25
 
       Environment:
         Variables:
@@ -88,6 +98,7 @@ Resources:
           Statement:
             - Effect: Allow
               Action:
+                - dynamodb:DescribeTable
                 - dynamodb:GetItem
                 - dynamodb:Query
                 - dynamodb:PutItem
@@ -101,6 +112,14 @@ Resources:
           Properties:
             ApiId: !Ref FogRotateApi
             Path: /api/v1/health
+            Method: GET
+            PayloadFormatVersion: '2.0'
+
+        Ready:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/ready
             Method: GET
             PayloadFormatVersion: '2.0'
 
@@ -213,6 +232,30 @@ Resources:
           Properties:
             ApiId: !Ref FogRotateApi
             Path: /api/v1/demo/student
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+        RotateBookingLink:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/booking-link
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+        ReadHistory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/history
+            Method: GET
+            PayloadFormatVersion: '2.0'
+
+        CancelProposal:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/cancel-proposal
             Method: POST
             PayloadFormatVersion: '2.0'
 

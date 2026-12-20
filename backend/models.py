@@ -16,18 +16,19 @@ MAX_RECORD_BYTES = 300 * 1024
 class Slot(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    slot_id: str
-    service_id: str
-    resource_id: str
+    slot_id: str = Field(min_length=1, max_length=128)
+    service_id: str = Field(min_length=1, max_length=100)
+    resource_id: str = Field(min_length=1, max_length=100)
     starts_at: AwareDatetime
-    duration_minutes: int = Field(gt=0)
+    duration_minutes: int = Field(gt=0, le=240)
 
 
 class Appointment(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    appointment_id: str
-    participant_id: str
+    appointment_id: str = Field(min_length=1, max_length=128)
+    participant_id: str = Field(min_length=1, max_length=128)
+    student_id: str | None = Field(default=None, min_length=1, max_length=80)
     student_name: str | None = Field(default=None, min_length=1, max_length=80)
     slot: Slot
 
@@ -51,8 +52,8 @@ class Appointment(BaseModel):
     def can_accept(self, target: Slot) -> bool:
         return (
             self.allow_exchange
-            and self.slot.service_id == target.service_id
-            and self.slot.resource_id == target.resource_id
+            and self.slot.service_id.strip().casefold() == target.service_id.strip().casefold()
+            and self.slot.resource_id.strip().casefold() == target.resource_id.strip().casefold()
             and self.slot.duration_minutes == target.duration_minutes
             and self.earliest_start <= target.starts_at <= self.latest_start
         )
@@ -81,15 +82,31 @@ class Schedule(BaseModel):
         if len(participants) != len(set(participants)):
             raise ValueError("Duplicate participants")
 
+        last_end_by_student = {}
+        for appointment in sorted(self.appointments, key=lambda a: a.slot.starts_at):
+            if not appointment.appointment_id.strip() or not appointment.participant_id.strip():
+                raise ValueError("Appointment identifiers cannot be blank")
+            if appointment.student_id:
+                key = appointment.student_id.strip().casefold()
+                if not key:
+                    raise ValueError("Student ID cannot be blank")
+                start = appointment.slot.starts_at
+                if key in last_end_by_student and start < last_end_by_student[key]:
+                    raise ValueError("Overlapping bookings for the same student")
+                last_end_by_student[key] = start + timedelta(minutes=appointment.slot.duration_minutes)
+
         # A unique slot ID alone does not prevent two appointments from
         # occupying the same physical desk at overlapping times.
         last_end_by_resource = {}
         for slot in sorted(all_slots, key=lambda item: item.starts_at):
-            last_end = last_end_by_resource.get(slot.resource_id)
+            if not all(v.strip() for v in (slot.slot_id, slot.resource_id, slot.service_id)):
+                raise ValueError("Slot identifiers cannot be blank")
+            resource = slot.resource_id.strip().casefold()
+            last_end = last_end_by_resource.get(resource)
             if last_end is not None and slot.starts_at < last_end:
                 raise ValueError("Overlapping bookings for the same resource")
             try:
-                last_end_by_resource[slot.resource_id] = (
+                last_end_by_resource[resource] = (
                     slot.starts_at + timedelta(minutes=slot.duration_minutes)
                 )
             except OverflowError as exc:

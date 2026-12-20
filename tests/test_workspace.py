@@ -67,6 +67,7 @@ def test_booking_student_report_and_cancellation():
     assert call("POST", "/api/v1/demo/student", student, {
         "earliest_start": (start + timedelta(minutes=20)).isoformat(),
         "latest_start": (start + timedelta(minutes=40)).isoformat(),
+        "version": booked["appointment"]["version"],
         "allow_exchange": True,
     })[0] == 200
     _, refreshed = call("GET", "/api/v1/demo/session", admin)
@@ -136,11 +137,11 @@ def test_admin_created_student_link_reports_only_own_booking():
     appointment = profile["appointment"]
     assert call("POST", "/api/v1/demo/student", student, {
         "earliest_start": appointment["earliest_start"], "latest_start": appointment["latest_start"],
-        "allow_exchange": False, "participant_id": "p2",
+        "allow_exchange": False, "version": appointment["version"], "participant_id": "p2",
     })[0] == 400
     assert call("POST", "/api/v1/demo/student", student, {
         "earliest_start": appointment["earliest_start"], "latest_start": appointment["latest_start"],
-        "allow_exchange": False,
+        "allow_exchange": False, "version": appointment["version"],
     })[0] == 200
     _, result = call("GET", "/api/v1/demo/session", token)
     assert next(a for a in result["schedule"]["appointments"] if a["participant_id"] == "p1")["allow_exchange"] is False
@@ -207,7 +208,7 @@ def test_booking_and_report_return_persisted_versions():
     assert result["appointment"]["version"] == saved["revision"] + 1
     status, result = call("POST", "/api/v1/demo/student", token, {
         "earliest_start": start.isoformat(), "latest_start": start.isoformat(),
-        "allow_exchange": False,
+        "allow_exchange": False, "version": result["appointment"]["version"],
     })
     assert status == 200
     assert result["appointment"] == call("GET", "/api/v1/demo/student", token)[1]["appointment"]

@@ -9,6 +9,7 @@ export interface Booking {
   appointment_id: string
   participant_id: string
   student_name: string | null
+  student_id?: string | null
   slot: Slot
   earliest_start: string
   latest_start: string
@@ -41,28 +42,38 @@ export interface WorkspaceData {
   disrupted_count: number
   recommendations: Recommendation[]
   proposal_count: number
+  booking_history?: {appointment_id:string;student_name:string;starts_at:string;status:string;at:string}[]
+  recommendations_offset?: number
+  recommendations_next?: number | null
 }
 export interface ProposalRecord {
   proposal: Recommendation
-  status: 'pending' | 'approved' | 'rejected' | 'committed'
+  status: 'pending' | 'approved' | 'rejected' | 'committed' | 'cancelled' | 'expired'
   decisions: Record<string, 'pending' | 'approved' | 'rejected'>
   invitations?: Record<string, string>
 }
 export async function api<T>(base: string, path: string, token?: string, body?: object): Promise<T> {
-  const response = await fetch(`${base.replace(/\/$/, '')}/api/v1/demo/${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  })
-  const data = await response.json()
-  if (!response.ok) throw new Error(data.error?.message ?? `Request failed (${response.status})`)
+  let response: Response
+  for (let attempt = 0;; attempt++) {
+    response = await fetch(`${base.replace(/\/$/, '')}/api/v1/demo/${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(35000),
+    })
+    if (body !== undefined || ![429,503].includes(response.status) || attempt >= 2) break
+    await new Promise(resolve=>setTimeout(resolve,500*2**attempt))
+  }
+  let data
+  try { data = await response.json() } catch { throw new Error(`Backend unavailable or returned an invalid response (${response.status}).`) }
+  if (!response.ok) throw new Error(data.error?.message ?? data.message ?? `Request failed (${response.status})`)
   return data as T
 }
 export const isDelayed = (a: Booking) => Date.parse(a.slot.starts_at) < Date.parse(a.earliest_start) || Date.parse(a.slot.starts_at) > Date.parse(a.latest_start)
 export const label = (a: Booking) => a.student_name ?? a.participant_id
 export const localDateTime = (iso: string) => new Date(Date.parse(iso) + 330 * 60000).toISOString().slice(0,16)
 export const ist = (value: string) => `${value}:00+05:30`
-export const displayTime = (iso: string) => new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:true })
+export const displayTime = (iso: string) => new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:true })
 export const newId = () => crypto.randomUUID()
 export function tomorrowAt(hour=9, minute=0) {
   const tomorrow = new Date(Date.now() + 86400000 + 330*60000).toISOString().slice(0,10)
@@ -77,7 +88,7 @@ export function sampleSchedule(count = 30, cycleLength = 10, openCount = 3): { a
   }
   if (count * 500 + openCount * 170 > 300 * 1024) throw new Error('Sample data is too large; use a smaller schedule.')
   const start = Date.parse(ist(tomorrowAt()))
-  const rowTime = (index: number) => new Date(start + index * 20 * 60000).toISOString()
+  const rowTime = (index: number) => new Date(start + Math.floor(index/24)*86400000+(index%24)*20*60000).toISOString()
   const makeSlot = (desk: string, index: number): Slot => ({
     slot_id: newId(), service_id: 'verification', resource_id: desk,
     starts_at: rowTime(index), duration_minutes: 20,
@@ -90,7 +101,7 @@ export function sampleSchedule(count = 30, cycleLength = 10, openCount = 3): { a
     // each other participant can take their immediate predecessor's slot.
     const earliest = rowTime(inCycle ? (j === 0 ? cycleLength-1 : j-1) : j)
     const latest = rowTime(inCycle && j === 0 ? cycleLength-1 : j)
-    return { appointment_id: newId(), participant_id: newId(), student_name: `Sample student ${String(i+1).padStart(2,'0')}`,
+    return { appointment_id: newId(), participant_id: newId(), student_name: `Sample student ${String(i+1).padStart(2,'0')}`, student_id: `SAMPLE-${i+1}`,
       slot: makeSlot(desk,j), earliest_start: earliest, latest_start: latest, allow_exchange: true, version: 0 }
   })
   const nextDesk = 2+Math.ceil((count-cycleLength)/10)
