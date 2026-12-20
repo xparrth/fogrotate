@@ -50,3 +50,17 @@ main{max-width:1260px;margin:auto;padding:28px 26px 20px}.page-title{display:fle
 .fog-key { display:flex; flex-wrap:wrap; gap:.9rem; margin:1rem 0; font-size:.8rem; color:#a6b6ca; }
 .fog-risk { border-top:1px solid #334155; margin-top:1rem; padding-top:1rem; }
 @media(max-width:720px){.fog-split{grid-template-columns:1fr}.fog-map{min-height:320px}.fog-pin span{font-size:.64rem}.fog-toolbar{align-items:start}}
+.route-fields { display:grid; gap:.6rem; }
+.fog-history { margin-top:1rem; }
+.fog-history-list { max-height:280px; overflow:auto; display:grid; gap:.45rem; margin:.75rem 0; }
+.fog-history-row { display:grid; grid-template-columns: minmax(120px,1fr) 2fr 85px; align-items:center; gap:.55rem; font-size:.82rem; }
+.fog-history-track { height:10px; border-radius:4px; background:#334155; overflow:hidden; }
+.fog-history-bar { height:100%; border-radius:4px; background:#14b8a6; }
+.fog-history-bar.high { background:#f97316; }
+.fog-history-bar.moderate{background:#facc15;}
+.fog-history-bar.unknown{background:#64748b;}
+.fog-estimate { margin:.65rem 0; }
+.fog-route-select { display:flex; align-items:center; flex-wrap:wrap; gap:.65rem; margin:.75rem 0; }
+.fog-route-select select { max-width:100%; padding:.5rem; }
+.fog-route-segment { position:absolute; pointer-events:none; min-width:2px; min-height:2px; opacity:.75; }
+.fog-pin.route-point { box-shadow:0 0 0 5px #38bdf84d; }

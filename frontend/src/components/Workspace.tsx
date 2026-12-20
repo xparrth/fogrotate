@@ -4,12 +4,12 @@ import { api, displayTime, isDelayed, ist, label, linkFor, localDateTime, newId,
 import type { Booking, ProposalRecord, Recommendation, Slot, WorkspaceData } from '../workspaceApi'
 import type { Appointment, ExchangeProposal } from '../types'
 import { CycleGraph } from './CycleGraph'
-import { FogMonitor, ZoneSelect } from './FogMonitor'
-import type { ZoneId } from '../fogWeather'
+import { FogMonitor, RouteFields } from './FogMonitor'
+import type { TravelProfile } from '../fogWeather'
 type Admin = { token: string; bookingToken: string }
-type Draft = { name: string; studentId: string; zone: ZoneId|''; service: string; desk: string; booked: string; earliest: string; latest: string; duration: number; allow: boolean }
-const blank=():Draft=>({name:'',studentId:'',zone:'',service:'verification',desk:'Desk 1',booked:tomorrowAt(),earliest:tomorrowAt(),latest:tomorrowAt(),duration:20,allow:true})
-const toDraft=(a:Booking):Draft=>({name:label(a),studentId:a.student_id??'',zone:a.travel_zone??'',service:a.slot.service_id,desk:a.slot.resource_id,booked:localDateTime(a.slot.starts_at),earliest:localDateTime(a.earliest_start),latest:localDateTime(a.latest_start),duration:a.slot.duration_minutes,allow:a.allow_exchange})
+type Draft = { name: string; studentId: string; route: TravelProfile; service: string; desk: string; booked: string; earliest: string; latest: string; duration: number; allow: boolean }
+const blank=():Draft=>({name:'',studentId:'',route:{travel_zone:null,travel_via:null,travel_destination:null,travel_minutes:60},service:'verification',desk:'Desk 1',booked:tomorrowAt(),earliest:tomorrowAt(),latest:tomorrowAt(),duration:20,allow:true})
+const toDraft=(a:Booking):Draft=>({name:label(a),studentId:a.student_id??'',route:{travel_zone:a.travel_zone??null,travel_via:a.travel_via??null,travel_destination:a.travel_destination??null,travel_minutes:a.travel_minutes??60},service:a.slot.service_id,desk:a.slot.resource_id,booked:localDateTime(a.slot.starts_at),earliest:localDateTime(a.earliest_start),latest:localDateTime(a.latest_start),duration:a.slot.duration_minutes,allow:a.allow_exchange})
 export function Workspace({base}:{base:string}) {
   const [session,setSession]=useState<Admin|null>(()=>{try{return JSON.parse(sessionStorage.getItem('fogrotate-workspace:'+base)??'null')}catch{return null}})
   const [data,setData]=useState<WorkspaceData|null>(null)
@@ -98,7 +98,7 @@ export function Workspace({base}:{base:string}) {
       const slot:Slot=assigning??{slot_id:editing?.slot.slot_id??newId(),service_id:draft.service.trim(),resource_id:draft.desk.trim(),starts_at:ist(draft.booked),duration_minutes:draft.duration}
       if(!slot.service_id||!slot.resource_id)throw Error('Service and desk are required.')
       if(createOpen&&!editing){await save(data.schedule.appointments,[...data.schedule.available_slots,slot]);return}
-      const row:Booking={appointment_id:editing?.appointment_id??newId(),participant_id:editing?.participant_id??newId(),student_name:draft.name.trim(),student_id:draft.studentId.trim()||null,travel_zone:draft.zone||null,slot,earliest_start:ist(draft.earliest),latest_start:ist(draft.latest),allow_exchange:draft.allow,version:editing?.version??0}
+      const row:Booking={appointment_id:editing?.appointment_id??newId(),participant_id:editing?.participant_id??newId(),student_name:draft.name.trim(),student_id:draft.studentId.trim()||null,...draft.route,slot,earliest_start:ist(draft.earliest),latest_start:ist(draft.latest),allow_exchange:draft.allow,version:editing?.version??0}
       if(!row.student_name)throw Error('Student name is required.')
       await save([...data.schedule.appointments.filter(a=>a.appointment_id!==row.appointment_id),row],data.schedule.available_slots.filter(s=>s.slot_id!==assigning?.slot_id))
     })
@@ -191,7 +191,7 @@ export function Workspace({base}:{base:string}) {
         {!editing&&<div className="toolbar-actions"><button className={createOpen?'button secondary':'button primary'} onClick={()=>setCreateOpen(false)}>Book student</button><button className={createOpen?'button primary':'button secondary'} onClick={()=>{setCreateOpen(true);setAssigning(null);setDraft(blank())}}>Open slot</button></div>}
         <form className="workspace-form" onSubmit={submit}>
           {(!createOpen||editing)&&<label>Student name<input required maxLength={80} value={draft.name} onChange={e=>modify('name',e.target.value)}/></label>}
-          {(!createOpen||editing)&&<label>Student ID<input required maxLength={80} value={draft.studentId} onChange={e=>modify('studentId',e.target.value)}/></label>}{(!createOpen||editing)&&<ZoneSelect value={draft.zone} onChange={v=>modify("zone",v)}/>}<div className="form-columns"><label>Service<input disabled={!!assigning} required value={draft.service} onChange={e=>modify('service',e.target.value)}/></label><label>Desk / resource<input disabled={!!assigning} required value={draft.desk} onChange={e=>modify('desk',e.target.value)}/></label></div>
+          {(!createOpen||editing)&&<label>Student ID<input required maxLength={80} value={draft.studentId} onChange={e=>modify('studentId',e.target.value)}/></label>}{(!createOpen||editing)&&<RouteFields value={draft.route} onChange={v=>setDraft(d=>({...d,route:v}))}/>}<div className="form-columns"><label>Service<input disabled={!!assigning} required value={draft.service} onChange={e=>modify('service',e.target.value)}/></label><label>Desk / resource<input disabled={!!assigning} required value={draft.desk} onChange={e=>modify('desk',e.target.value)}/></label></div>
           <div className="form-columns"><label>Booked time<input disabled={!!assigning} required type="datetime-local" value={draft.booked} onChange={e=>{const v=e.target.value;setDraft(d=>({...d,booked:v,...(!editing?{earliest:v,latest:v}:{})}))}}/></label><label>Duration (min)<input disabled={!!assigning} required type="number" min="1" max="240" value={draft.duration} onChange={e=>modify('duration',Number(e.target.value))}/></label></div>
           {(!createOpen||editing)&&<><div className="form-columns"><label>Earliest available<input required type="datetime-local" value={draft.earliest} onChange={e=>modify('earliest',e.target.value)}/></label><label>Latest available<input required type="datetime-local" value={draft.latest} onChange={e=>modify('latest',e.target.value)}/></label></div><label className="checkbox"><input type="checkbox" checked={draft.allow} onChange={e=>modify('allow',e.target.checked)}/> Consider for exchange</label></>}
           <button className="button primary full" disabled={!!busy}>{editing?'Save changes':createOpen?'Publish open slot':'Add booking'}</button>

@@ -11,6 +11,7 @@ from pydantic import (
 
 MAX_REQUEST_BYTES = 512 * 1024
 MAX_RECORD_BYTES = 300 * 1024
+ZoneId = Literal["north", "north-east", "west", "central", "south", "noida", "gurugram", "ghaziabad"]
 
 
 class Slot(BaseModel):
@@ -30,7 +31,10 @@ class Appointment(BaseModel):
     participant_id: str = Field(min_length=1, max_length=128)
     student_id: str | None = Field(default=None, min_length=1, max_length=80)
     student_name: str | None = Field(default=None, min_length=1, max_length=80)
-    travel_zone: Literal["north", "north-east", "west", "central", "south", "noida", "gurugram", "ghaziabad"] | None = None
+    travel_zone: ZoneId | None = None
+    travel_via: ZoneId | None = None
+    travel_destination: ZoneId | None = None
+    travel_minutes: int = Field(default=60, ge=15, le=180, strict=True)
     slot: Slot
 
     earliest_start: AwareDatetime
@@ -41,6 +45,10 @@ class Appointment(BaseModel):
 
     @model_validator(mode="after")
     def validate_availability(self) -> Self:
+        if not self.travel_zone and (self.travel_via or self.travel_destination):
+            raise ValueError("Choose a travel origin before route areas")
+        if self.travel_via and self.travel_via in (self.travel_zone, self.travel_destination):
+            raise ValueError("Intermediate area must differ from origin and destination")
         if self.earliest_start > self.latest_start:
             raise ValueError("Invalid availability window")
 

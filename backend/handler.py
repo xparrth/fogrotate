@@ -12,6 +12,7 @@ from backend.demo_api import handle_demo
 from backend.matching_engine import recommend_exchanges
 from backend.models import MAX_REQUEST_BYTES, Schedule
 from backend.weather import get_forecast
+from backend.weather_archive import history, snapshot
 
 MAX_BODY_BYTES = MAX_REQUEST_BYTES
 MAX_PROPOSALS = 20
@@ -113,9 +114,20 @@ def lambda_handler(event: dict, context) -> dict:
 
     if path == "/api/v1/weather" and method == "GET":
         try:
-            return response(200, get_forecast())
+            forecast = get_forecast()
+            try:
+                snapshot(forecast)
+            except (ClientError, BotoCoreError, KeyError):
+                pass  # Weather remains available even when history storage is down.
+            return response(200, forecast)
         except (OSError, ValueError, TypeError, AttributeError):
             return error(503, "FORECAST_UNAVAILABLE", "Live weather forecast is unavailable. Try again shortly.")
+
+    if path == "/api/v1/weather/history" and method == "GET":
+        try:
+            return response(200, history())
+        except (ClientError, BotoCoreError, KeyError):
+            return error(503, "HISTORY_UNAVAILABLE", "Forecast history is unavailable")
 
     if path == "/api/v1/ready" and method == "GET":
         try:
@@ -138,7 +150,7 @@ def lambda_handler(event: dict, context) -> dict:
     if path == "/api/v1/recommendations" and method == "POST":
         return recommendations(event)
 
-    if path in ("/api/v1/health", "/api/v1/ready", "/api/v1/recommendations", "/api/v1/weather"):
+    if path in ("/api/v1/health", "/api/v1/ready", "/api/v1/recommendations", "/api/v1/weather", "/api/v1/weather/history"):
         return error(
             405,
             "METHOD_NOT_ALLOWED",

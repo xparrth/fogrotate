@@ -22,6 +22,7 @@ from backend.database import (
 )
 from backend.matching_engine import recommend_exchanges
 from backend.models import MAX_REQUEST_BYTES, Appointment, Schedule
+from backend.travel import EstimateThrottled, EstimateUnavailable, get_estimate
 
 logger = logging.getLogger(__name__)
 DEMO_TIME = datetime(2026, 12, 20, 2, 30, tzinfo=UTC)
@@ -236,6 +237,9 @@ def public_booking(store: DynamoStore, event: dict, method: str, retries: int = 
         student_name=name.strip(),
         student_id=identity,
         travel_zone=data.get("travel_zone"),
+        travel_via=data.get("travel_via"),
+        travel_destination=data.get("travel_destination"),
+        travel_minutes=data.get("travel_minutes", 60),
         slot=slot,
         earliest_start=slot.starts_at,
         latest_start=slot.starts_at,
@@ -276,7 +280,7 @@ def student_portal(store: DynamoStore, event: dict, method: str) -> tuple[int, d
             schedule.available_slots.append(appointment.slot)
             store.replace_schedule(schedule, record)
             return 200, {"cancelled": True}
-        if not {"earliest_start", "latest_start", "allow_exchange", "version"} <= set(data) or set(data) - {"earliest_start", "latest_start", "allow_exchange", "version", "travel_zone"}:
+        if not {"earliest_start", "latest_start", "allow_exchange", "version"} <= set(data) or set(data) - {"earliest_start", "latest_start", "allow_exchange", "version", "travel_zone", "travel_via", "travel_destination", "travel_minutes"}:
             raise DemoError(400, "INVALID_REPORT", "Provide your availability and exchange preference")
         if type(data["allow_exchange"]) is not bool:
             raise DemoError(400, "INVALID_REPORT", "Invalid exchange preference")
@@ -359,6 +363,19 @@ def handle_demo(event: dict, method: str, path: str):
             return student_review(store, event, method)
         if path == "/api/v1/demo/booking":
             return public_booking(store, event, method)
+        if path == "/api/v1/demo/student-travel":
+            if method != "POST":
+                raise DemoError(405, "METHOD_NOT_ALLOWED", "Unsupported method")
+            _, view = student_portal(store, event, "GET")
+            try:
+                return 200, get_estimate(Appointment.model_validate(view["appointment"]))
+            except EstimateThrottled as exc:
+                raise DemoError(429, "ESTIMATE_THROTTLED", str(exc)) from exc
+            except EstimateUnavailable as exc:
+                raise DemoError(503, "ESTIMATE_UNAVAILABLE", str(exc)) from exc
+            except (OSError, ValueError, KeyError, IndexError, TypeError, ClientError) as exc:
+                raise DemoError(503, "ESTIMATE_UNAVAILABLE", "Driving estimate provider unavailable") from exc
+
         if path == "/api/v1/demo/student":
             return student_portal(store, event, method)
 

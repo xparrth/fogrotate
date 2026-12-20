@@ -42,10 +42,12 @@ def parse_forecast(payload, now):
             raise ValueError("Incomplete forecast response")
         points = []
         for when, vis, code in zip(times, visibility, codes, strict=True):
-            instant = datetime.fromisoformat(when).replace(tzinfo=UTC)
+            instant = datetime.fromisoformat(when)
+            instant = instant.replace(tzinfo=UTC) if instant.tzinfo is None else instant.astimezone(UTC)
             if now - timedelta(hours=1) <= instant <= now + timedelta(hours=48):
                 points.append({"time": instant.isoformat(), "visibility_m": _number(vis),
                                "weather_code": _number(code)})
+        points.sort(key=lambda point: point["time"])
         zones.append({"id": zone_id, "name": name, "lat": lat, "lon": lon,
                       "model_lat": item.get("latitude"), "model_lon": item.get("longitude"),
                       "hours": points})

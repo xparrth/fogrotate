@@ -14,8 +14,20 @@ Parameters:
     Default: "false"
     AllowedValues: ["true", "false"]
 
+  EnableWeatherAutomation:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+
+  RoutesApiSecretArn:
+    Type: String
+    Default: ""
+    Description: Optional Secrets Manager ARN containing a raw Google Routes API key. Leave blank to disable estimates.
+
 Conditions:
   BackupsEnabled: !Equals [!Ref EnableBackups, "true"]
+  WeatherAutomationEnabled: !Equals [!Ref EnableWeatherAutomation, "true"]
+  RoutesEnabled: !Not [!Equals [!Ref RoutesApiSecretArn, ""]]
 
 Resources:
 
@@ -92,6 +104,7 @@ Resources:
         Variables:
           FOGROTATE_TABLE: !Ref FogRotateTable
           FOGROTATE_DYNAMODB_ENDPOINT: ""
+          FOGROTATE_ROUTES_SECRET_ARN: !Ref RoutesApiSecretArn
 
       Policies:
         - Version: '2012-10-17'
@@ -104,6 +117,12 @@ Resources:
                 - dynamodb:PutItem
                 - dynamodb:ConditionCheckItem
               Resource: !GetAtt FogRotateTable.Arn
+            - !If
+              - RoutesEnabled
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref RoutesApiSecretArn
+              - !Ref AWS::NoValue
 
       Events:
 
@@ -121,6 +140,22 @@ Resources:
             ApiId: !Ref FogRotateApi
             Path: /api/v1/weather
             Method: GET
+            PayloadFormatVersion: '2.0'
+
+        WeatherHistory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/weather/history
+            Method: GET
+            PayloadFormatVersion: '2.0'
+
+        StudentTravel:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/student-travel
+            Method: POST
             PayloadFormatVersion: '2.0'
 
         Ready:
@@ -281,6 +316,44 @@ Resources:
       LogGroupName: !Sub '/aws/lambda/${RecoveryFunction}'
       RetentionInDays: 7
 
+
+  RegionalWeatherTopic:
+    Type: AWS::SNS::Topic
+    Condition: WeatherAutomationEnabled
+
+  ScheduledWeatherFunction:
+    Type: AWS::Serverless::Function
+    Condition: WeatherAutomationEnabled
+    Properties:
+      CodeUri: .build/lambda/
+      Handler: backend.weather_archive.scheduled_handler
+      Runtime: python3.12
+      Architectures: [x86_64]
+      MemorySize: 256
+      Timeout: 60
+      Environment:
+        Variables:
+          FOGROTATE_TABLE: !Ref FogRotateTable
+          FOGROTATE_DYNAMODB_ENDPOINT: ""
+          FOGROTATE_WEATHER_TOPIC: !Ref RegionalWeatherTopic
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:DeleteItem]
+              Resource: !GetAtt FogRotateTable.Arn
+            - Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref RegionalWeatherTopic
+      Events:
+        MonitorWeather:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
+            RetryPolicy:
+              MaximumRetryAttempts: 1
+              MaximumEventAgeInSeconds: 600
+
 Outputs:
 
   ApiUrl:
@@ -294,3 +367,7 @@ Outputs:
   FunctionName:
     Description: Lambda function name
     Value: !Ref RecoveryFunction
+
+  WeatherTopicArn:
+    Condition: WeatherAutomationEnabled
+    Value: !Ref RegionalWeatherTopic

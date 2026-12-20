@@ -214,7 +214,7 @@ values for live weather data. [Open-Meteo API documentation](https://open-meteo.
 
 Students or office staff optionally select a broad travel area (no GPS or home
 address). The office sees upcoming bookings flagged for reduced visibility during
-the hour before their appointment; the student sees a matching advisory and can
+their configured travel planning window (one hour by default); the student sees a matching advisory and can
 opt into browser notifications while their appointment tab is open. The student
 can report their revised availability; this triggers the existing graph recovery
 recommendations without automatically moving or cancelling any appointment.
@@ -224,9 +224,70 @@ code (45/48) is flagged as reduced. These are application advisory thresholds,
 not official weather warnings. The map plots discrete coordinates, not continuous
 fog boundaries or street-level sensors. Forecast grid cells can overlap and
 reduced visibility can result from haze or other conditions. No ETA or transit
-delay is inferred from weather. No SMS, email or background push is configured.
+delay is inferred from weather. Optional regional SNS email advisories are described below; no subscription is configured by default.
 The quick demo remains a separately labelled synthetic scenario.
 
 Run using the same SAM Local/DynamoDB Local commands; outbound internet access
 is required for live forecast retrieval. Mocked forecast and risk regression
 tests run without internet access. Live cloud deployment is still unverified.
+
+### Route planning, forecast history and scheduled advisories
+
+An office or student may select an origin, one optional intermediate locality,
+destination and a 15–180 minute travel planning window. The risk monitor checks
+the forecast for every selected locality over that time window, highlights the
+worst forecast point, and marks incomplete or stale coverage as unknown. Selecting
+a booking highlights its ordered area samples on the office plot. The route
+samples are user-selected areas, not a navigation route or a claim of road-level
+weather coverage. No weather or traffic estimate mutates a booking.
+
+The weather API also archives the first current-hour model estimate in DynamoDB,
+with seven-day TTL in the cloud. The office can inspect up to 48 hours of collected
+history for any selected locality. This is **archived forecast data**, not historical
+sensor observations. History starts accumulating once the updated app is running.
+Missing samples are not interpolated. The UI rejects forecasts fetched more than
+15 minutes ago for new advisories.
+
+#### Optional AWS background notifications
+
+The SAM template includes an optional separate Lambda, EventBridge rule
+(`rate(15 minutes)`) and regional SNS topic. By default they are disabled.
+After AWS account activation, deploy with `EnableWeatherAutomation=true` only
+if you want the cloud monitor and accept possible AWS usage charges. The scheduled
+function archives weather without a browser and publishes reduced-visibility
+advisories for the next three hours. Each zone/severity is suppressed within a
+six-hour UTC bucket via a conditional DynamoDB claim. Standard SNS delivery and
+retry uncertainty can still produce duplicates.
+
+The topic output is `WeatherTopicArn`. A recipient subscribes to it using the
+AWS SNS console, confirms the subscription email, and may set a subscription
+filter policy such as `{"zone":["noida","central"]}` with message-attribute
+scope. Messages contain a locality, forecast visibility and timestamp only.
+They do not expose student names, route profiles, appointment links, or
+booking data. There is no public email-collection or subscription endpoint.
+The private portal continues to offer browser advisories while open.
+No actual cloud subscriber or paid notification was configured by this project.
+
+#### Optional traffic-aware driving estimates
+
+The student portal can request a driving estimate between the saved origin and
+destination (with optional intermediate area) for appointments within 48 hours.
+The backend calls Google Routes API with `TRAFFIC_AWARE`, returning distance,
+traffic-aware duration, baseline duration and the estimated difference.
+These are representative locality-to-locality **driving** estimates, not
+rail/bus delays or proof that fog caused the difference. The button is explicit
+and the backend limits paid requests per participant to one per five-minute
+bucket across Lambda instances. Configure provider-side daily quotas as well:
+anonymous booking capabilities alone are not a production identity system.
+
+The provider is disabled by default. To enable cloud estimates, provision an
+AWS Secrets Manager secret containing a raw Google Routes API key, then deploy
+with the optional `RoutesApiSecretArn` parameter. The key is fetched server-side
+using narrowly scoped IAM. The Google Routes API requires billing and a key;
+no key is included, and no live paid provider request has been made. Local
+testing can inject `FOGROTATE_ROUTES_API_KEY` into the Lambda environment privately
+(do not edit or commit the checked-in SAM environment file with secrets).
+The mock tests exercise request construction and throttling without paid calls.
+See [Google Routes API](https://developers.google.com/maps/documentation/routes/compute_route_directions),
+[AWS SAM Schedule](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-schedule.html)
+and [SNS subscription filters](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html).
