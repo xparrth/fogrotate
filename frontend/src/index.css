@@ -67,3 +67,5 @@ main{max-width:1260px;margin:auto;padding:28px 26px 20px}.page-title{display:fle
 
 .workspace-toolbar details{margin-top:18px}.workspace-toolbar details summary{cursor:pointer;font-weight:700;padding:10px 0}.workspace-toolbar progress{display:block;width:100%;height:9px;accent-color:#087e70}.workspace-toolbar .metrics{margin:12px 0}.workspace-toolbar input[type=file]{max-width:220px}.student-review-card input,.student-review-card select{min-height:44px}
 @media(max-width:600px){.student-review-card{padding:20px;gap:16px}.student-review-card .button{min-height:44px}.student-time{flex-wrap:wrap}.student-time strong{font-size:19px}.workspace-toolbar .toolbar-actions{align-items:stretch}.workspace-toolbar .inline-field{max-width:100%}.workspace-toolbar .section-heading{flex-wrap:wrap}.workspace-toolbar .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.office-details{margin-top:12px;border-top:1px solid var(--border);padding-top:10px}.office-details summary{cursor:pointer;font-size:13px;font-weight:650;color:var(--muted)}.office-details .toolbar-actions{margin-top:12px}.workflow-hint{margin:0 0 16px!important;font-size:13px!important;line-height:1.5}

@@ -39,7 +39,7 @@ export function StudentPortal({ base, bookingToken, studentToken }: { base: stri
     let active=true
     const work=token ? api<{appointment:Booking;cutoff_minutes?:number}>(base,'student',token).then(r=>{if(active){setCutoff(r.cutoff_minutes??15);loadAppointment(r.appointment)}})
       : api<{available_slots:Slot[];cutoff_minutes?:number;waiting?:WaitlistEntry|null}>(base,'booking',bookingAccess).then(r=>{if(active){setCutoff(r.cutoff_minutes??15);setWaiting(r.waiting??null);if(r.waiting){setName(r.waiting.student_name);setStudentId(r.waiting.student_id)}setSlots(r.available_slots);setSlot(previous=>r.available_slots.some(s=>s.slot_id===previous)?previous:r.available_slots[0]?.slot_id??'')}})
-    work.catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setBusy(false)})
+    work.then(()=>{if(active)setError('')}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setBusy(false)})
     return ()=>{active=false}
   },[base,bookingAccess,token,reload])
   useEffect(()=>{
@@ -62,7 +62,7 @@ export function StudentPortal({ base, bookingToken, studentToken }: { base: stri
     try{const r=await api<{waitlist_token:string}>(base,'waitlist',bookingAccess,{student_name:name,student_id:studentId,service,earliest:ist(waitStart),latest:ist(waitEnd)});window.history.replaceState(null,'',linkFor('booking',r.waitlist_token,base));setBookingAccess(r.waitlist_token);setMessage('Request added. Bookmark this private link and check for an available slot.');setReload(n=>n+1)}
     catch(e){setError((e as Error).message)}finally{setBusy(false)}
   }
-  const withdraw=async()=>{if(!window.confirm('Withdraw your waiting list request?'))return;setBusy(true);try{await api(base,'waitlist',bookingAccess,{withdraw:true});setCancelled(true);setMessage('Waiting request withdrawn.')}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
+  const withdraw=async()=>{if(!window.confirm('Withdraw your waiting list request?'))return;setBusy(true);try{await api(base,'waitlist',bookingAccess,{withdraw:true});setCancelled(true);setWaiting(null);setMessage('Waiting request withdrawn.')}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
   const report=async(e:React.FormEvent)=>{
     e.preventDefault();setBusy(true);setError('')
     try{const r=await api<{appointment:Booking;cutoff_minutes?:number}>(base,'student',token,{earliest_start:ist(earliest),latest_start:ist(latest),allow_exchange:allow,...route,version:appointment!.version});loadAppointment(r.appointment);setMessage('Availability saved. The office can refresh and find a safe exchange.')}
@@ -79,7 +79,7 @@ export function StudentPortal({ base, bookingToken, studentToken }: { base: stri
     <div className="brand"><div className="brand-icon"><CloudFog size={25}/></div><div><strong>FogRotate</strong><span>Student portal</span></div></div>
     {error && <div className="notice error" role="alert">{error}</div>}
     {message && <div className="notice success"><CheckCircle2 size={18}/>{message}</div>}
-    {cancelled?<h1>{waiting?"Request withdrawn":"Booking cancelled"}</h1>:token ? appointment ? <>
+    {cancelled?<h1>{token?'Booking cancelled':'Request withdrawn'}</h1>:token ? appointment ? <>
       <h1>Your appointment</h1><button className="button secondary" disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved availability?')){setError('');setBusy(true);setReload(n=>n+1)}}}>Refresh appointment</button><p>{appointment.student_name} · {appointment.slot.service_id} · {appointment.slot.resource_id}</p>
       <div className="student-time"><div><span>Current booking (IST)</span><strong>{displayTime(appointment.slot.starts_at)}</strong></div><span className={`status ${isDelayed(appointment)?'delayed':'recovered'}`}>{isDelayed(appointment)?'Delayed':'Booked'}</span></div>
       <StudentWeather forecast={forecast} appointment={{...appointment,...route}} preview={dirty}/>
@@ -92,7 +92,7 @@ export function StudentPortal({ base, bookingToken, studentToken }: { base: stri
       </form><button className="button reject" disabled={busy||locked} onClick={cancelBooking}>Cancel appointment</button><p className="review-privacy">Keep your appointment link private. The office will send a separate link for exchange consent.</p>
     </> : <h2>{busy?'Loading your appointment…':'Appointment unavailable'}</h2> : <>
       <h1>{waiting?"Your waiting request":"Book an appointment"}</h1>{waiting&&<><p>{waiting.service} · {displayTime(waiting.earliest)} – {displayTime(waiting.latest)}. Compatible open slots go to the earliest eligible request.</p><button className="button secondary" disabled={busy} onClick={withdraw}>Withdraw request</button></>}<button className="button secondary" disabled={busy} onClick={()=>{setBusy(true);setError('');setReload(n=>n+1)}}>Refresh availability</button>
-      {slots.length===0 ? <div className="notice warning">{busy?'Loading open slots…':error?'Availability could not be loaded.':'No appointments available right now.'}</div> :
+      {slots.length===0 ? <div className="notice warning">{busy?'Loading open slots…':error?'Availability could not be loaded.':waiting?'No matching slot yet. Check back using this private link.':'No open slots right now. You can join the waiting list below.'}</div> :
       <form className="workspace-form" onSubmit={reserve}>
         <label>Your name<input required disabled={!!waiting} maxLength={80} value={name} onChange={e=>setName(e.target.value)}/></label>
         <RouteFields value={route} disabled={busy} onChange={setRoute}/><label>Student ID<input required disabled={!!waiting} maxLength={80} value={studentId} onChange={e=>setStudentId(e.target.value)}/></label><label>Available slot (IST)<select required value={slot} onChange={e=>setSlot(e.target.value)}>{slots.map(s=><option value={s.slot_id} key={s.slot_id}>{displayTime(s.starts_at)} · {s.resource_id} · {s.service_id} · {s.duration_minutes} min</option>)}</select></label>

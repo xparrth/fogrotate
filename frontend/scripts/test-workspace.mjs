@@ -5,6 +5,7 @@ import { createServer } from 'vite'
 
 const server = await createServer({ server: { middlewareMode: true, ws: false }, appType: 'custom' })
 try {
+  const { parseBookingCsv } = await server.ssrLoadModule('/src/bookingCsv.ts')
   const { sampleSchedule, api } = await server.ssrLoadModule('/src/workspaceApi.ts')
   const { CycleGraph } = await server.ssrLoadModule('/src/components/CycleGraph.tsx')
 
@@ -28,6 +29,10 @@ try {
   assert.equal(partial.complete,false)
   assert.equal(appointmentRisk(routeForecast,{...a,travel_destination:'west'},now),undefined)
   console.log('PASS: route-area weather alerts, incomplete/stale coverage, elapsed appointments')
+  const csv='student_name,student_id,service,resource,starts_at,duration_minutes,earliest_start,latest_start,allow_exchange,priority,max_shift_minutes\n"Nair, Diya",ID-1,verification,Desk 1,2030-01-02T09:00:00+05:30,20,2030-01-02T09:00:00+05:30,2030-01-02T10:00:00+05:30,true,1,60\n'
+  assert.equal(parseBookingCsv(csv)[0].student_name,'Nair, Diya')
+  assert.throws(()=>parseBookingCsv(csv.replace('ID-1','')),/Invalid CSV row/)
+  console.log('PASS: quoted CSV names and invalid imports')
   const sample = sampleSchedule(30, 10, 3)
   assert.equal(sample.appointments.length, 30)
   assert.equal(sample.available_slots.length, 3)
