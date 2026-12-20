@@ -57,7 +57,7 @@ For a custom schedule, open **Manage appointments** from the dashboard and creat
 - **Student:** open the office's booking link, reserve a free slot, and keep the private appointment link. Students can report their arrival window and opt out of exchanges without changing their booking.
 - **Recovery:** find safe exchanges using the actual saved schedule; send separate consent links, commit an approved cycle and verify the saved schedule. Recalculate before proceeding to the next disruption.
 
-Choose **Sample size = 30**, **Exchange size = 10** and **Open slots = 3**, then click **Load sample schedule**. This creates one ten-person exchange, 20 unaffected bookings and three separate available slots. Change all three values to explore other schedules, including a fully booked schedule with zero open slots. The workspace has no fixed 60-slot count limit; request and serialized DynamoDB item sizes are bounded to protect the service.
+Open **Samples, backup and link settings**, choose **Sample bookings = 30**, **Exchange length = 10** and **Open slots = 3**, then click **Load sample schedule**. This creates one ten-person exchange, 20 unaffected bookings and three separate available slots. Change all three values to explore other schedules, including a fully booked schedule with zero open slots. The workspace has no fixed 60-slot count limit; request and serialized DynamoDB item sizes are bounded to protect the service.
 
 The three-person quick demo remains available independently.
 

@@ -32,6 +32,7 @@ try {
   const csv='student_name,student_id,service,resource,starts_at,duration_minutes,earliest_start,latest_start,allow_exchange,priority,max_shift_minutes\n"Nair, Diya",ID-1,verification,Desk 1,2030-01-02T09:00:00+05:30,20,2030-01-02T09:00:00+05:30,2030-01-02T10:00:00+05:30,true,1,60\n'
   assert.equal(parseBookingCsv(csv)[0].student_name,'Nair, Diya')
   assert.throws(()=>parseBookingCsv(csv.replace('ID-1','')),/Invalid CSV row/)
+  assert.throws(()=>parseBookingCsv(csv.replace('10:00:00','08:00:00')),/Invalid CSV row/)
   console.log('PASS: quoted CSV names and invalid imports')
   const sample = sampleSchedule(30, 10, 3)
   assert.equal(sample.appointments.length, 30)
