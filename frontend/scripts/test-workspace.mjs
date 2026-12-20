@@ -7,6 +7,20 @@ const server = await createServer({ server: { middlewareMode: true, ws: false },
 try {
   const { sampleSchedule, api } = await server.ssrLoadModule('/src/workspaceApi.ts')
   const { CycleGraph } = await server.ssrLoadModule('/src/components/CycleGraph.tsx')
+
+  const { appointmentRisk, visibilityRisk } = await server.ssrLoadModule('/src/fogWeather.ts')
+  const now=Date.parse('2026-12-20T06:00:00Z')
+  const p={time:'2026-12-20T07:00:00Z',visibility_m:180,weather_code:45}
+  const a={travel_zone:'noida',slot:{starts_at:'2026-12-20T08:00:00Z'}}
+  const forecast={zones:[{id:'noida',name:'Noida',hours:[p]}]}
+  assert.equal(visibilityRisk(p),'high')
+  assert.equal(visibilityRisk({...p,visibility_m:null}),'unknown')
+  assert.equal(visibilityRisk({...p,visibility_m:3000,weather_code:0}),'low')
+  assert.equal(appointmentRisk(forecast,a,now).risk,'high')
+  assert.equal(appointmentRisk(forecast,{...a,travel_zone:'west'},now),undefined)
+  assert.equal(appointmentRisk(forecast,a,now+3*3600000),undefined)
+  assert.equal(appointmentRisk(forecast,{...a,slot:{starts_at:'2026-12-23T08:00:00Z'}},now),undefined)
+  console.log('PASS: location-based weather alerts, unknown coverage, elapsed appointments')
   const sample = sampleSchedule(30, 10, 3)
   assert.equal(sample.appointments.length, 30)
   assert.equal(sample.available_slots.length, 3)

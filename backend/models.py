@@ -1,5 +1,5 @@
 from datetime import timedelta
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import (
     AwareDatetime,
@@ -30,6 +30,7 @@ class Appointment(BaseModel):
     participant_id: str = Field(min_length=1, max_length=128)
     student_id: str | None = Field(default=None, min_length=1, max_length=80)
     student_name: str | None = Field(default=None, min_length=1, max_length=80)
+    travel_zone: Literal["north", "north-east", "west", "central", "south", "noida", "gurugram", "ghaziabad"] | None = None
     slot: Slot
 
     earliest_start: AwareDatetime

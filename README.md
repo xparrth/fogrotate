@@ -200,3 +200,33 @@ This is a hackathon prototype, not a live university booking integration. The qu
 - [Technical questions and limitations](docs/judges-faq.md)
 - AI-assisted coding and documentation: ChatGPT. The recovery logic runs deterministically, without an LLM.
 - Weather context: [Open-Meteo](https://open-meteo.com/); fallback values are labelled.
+
+## Weather-aware recovery (Delhi NCR)
+
+The office workspace now includes a visibility outlook at eight representative locations
+(Rohini, Shahdara, Dwarka, Central Delhi, South Delhi, Noida, Gurugram and Ghaziabad).
+The Lambda `GET /api/v1/weather` endpoint queries Open-Meteo's hourly visibility
+and WMO weather-code forecast in one multi-location request, normalizes the next
+48 hours and caches successful responses for five minutes per warm process.
+The frontend refreshes periodically and offers a manual refresh. Missing or
+failed forecasts are marked unavailable; the monitor never substitutes simulated
+values for live weather data. [Open-Meteo API documentation](https://open-meteo.com/en/docs).
+
+Students or office staff optionally select a broad travel area (no GPS or home
+address). The office sees upcoming bookings flagged for reduced visibility during
+the hour before their appointment; the student sees a matching advisory and can
+opt into browser notifications while their appointment tab is open. The student
+can report their revised availability; this triggers the existing graph recovery
+recommendations without automatically moving or cancelling any appointment.
+
+Visibility below 500 m is flagged as very low; below 1,500 m or a forecast fog
+code (45/48) is flagged as reduced. These are application advisory thresholds,
+not official weather warnings. The map plots discrete coordinates, not continuous
+fog boundaries or street-level sensors. Forecast grid cells can overlap and
+reduced visibility can result from haze or other conditions. No ETA or transit
+delay is inferred from weather. No SMS, email or background push is configured.
+The quick demo remains a separately labelled synthetic scenario.
+
+Run using the same SAM Local/DynamoDB Local commands; outbound internet access
+is required for live forecast retrieval. Mocked forecast and risk regression
+tests run without internet access. Live cloud deployment is still unverified.

@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import { CloudFog, CheckCircle2 } from 'lucide-react'
 import { api, displayTime, ist, isDelayed, linkFor, localDateTime } from '../workspaceApi'
 import type { Booking, Slot } from '../workspaceApi'
+import { StudentWeather, ZoneSelect } from './FogMonitor'
+import { useFogForecast } from '../fogWeather'
+import type { ZoneId } from '../fogWeather'
 
 export function StudentPortal({ base, bookingToken, studentToken }: { base: string; bookingToken?: string; studentToken?: string }) {
   const [token, setToken] = useState(studentToken ?? '')
@@ -9,6 +12,8 @@ export function StudentPortal({ base, bookingToken, studentToken }: { base: stri
   const [appointment, setAppointment] = useState<Booking | null>(null)
   const [name,setName]=useState('')
   const [studentId,setStudentId]=useState('')
+  const [zone,setZone]=useState<ZoneId|''>('')
+  const {forecast}=useFogForecast(base)
   const [dirty,setDirty]=useState(false)
   const [cancelled,setCancelled]=useState(false)
   const [clock,setClock]=useState(Date.now)
@@ -22,7 +27,7 @@ export function StudentPortal({ base, bookingToken, studentToken }: { base: stri
   const [message,setMessage]=useState('')
   const [reload,setReload]=useState(0)
   const loadAppointment = (a: Booking) => {
-    setAppointment(a);setEarliest(localDateTime(a.earliest_start));setLatest(localDateTime(a.latest_start));setAllow(a.allow_exchange);setDirty(false)
+    setAppointment(a);setZone(a.travel_zone??'');setEarliest(localDateTime(a.earliest_start));setLatest(localDateTime(a.latest_start));setAllow(a.allow_exchange);setDirty(false)
   }
   useEffect(() => {
     let active=true
@@ -41,14 +46,14 @@ export function StudentPortal({ base, bookingToken, studentToken }: { base: stri
   const reserve=async (e:React.FormEvent)=>{
     e.preventDefault();setBusy(true);setError('')
     try {
-      const r=await api<{access_token:string;appointment:Booking}>(base,'booking',bookingToken,{student_name:name,student_id:studentId,slot_id:slot,allow_exchange:allow})
+      const r=await api<{access_token:string;appointment:Booking}>(base,'booking',bookingToken,{student_name:name,student_id:studentId,travel_zone:zone||null,slot_id:slot,allow_exchange:allow})
       window.history.replaceState(null,'',linkFor('student',r.access_token,base))
       setToken(r.access_token);loadAppointment(r.appointment);setMessage('Appointment booked. Bookmark this private link.')
     }catch(e){setError((e as Error).message);setReload(n=>n+1)}finally{setBusy(false)}
   }
   const report=async(e:React.FormEvent)=>{
     e.preventDefault();setBusy(true);setError('')
-    try{const r=await api<{appointment:Booking}>(base,'student',token,{earliest_start:ist(earliest),latest_start:ist(latest),allow_exchange:allow,version:appointment!.version});loadAppointment(r.appointment);setMessage('Availability saved. The office can refresh and find a safe exchange.')}
+    try{const r=await api<{appointment:Booking}>(base,'student',token,{earliest_start:ist(earliest),latest_start:ist(latest),allow_exchange:allow,travel_zone:zone||null,version:appointment!.version});loadAppointment(r.appointment);setMessage('Availability saved. The office can refresh and find a safe exchange.')}
     catch(e){setError((e as Error).message)}finally{setBusy(false)}
   }
   const cancelBooking=async()=>{
@@ -64,8 +69,9 @@ export function StudentPortal({ base, bookingToken, studentToken }: { base: stri
     {cancelled?<h1>Booking cancelled</h1>:token ? appointment ? <>
       <h1>Your appointment</h1><button className="button secondary" disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved availability?')){setError('');setBusy(true);setReload(n=>n+1)}}}>Refresh appointment</button><p>{appointment.student_name} · {appointment.slot.service_id} · {appointment.slot.resource_id}</p>
       <div className="student-time"><div><span>Current booking (IST)</span><strong>{displayTime(appointment.slot.starts_at)}</strong></div><span className={`status ${isDelayed(appointment)?'delayed':'recovered'}`}>{isDelayed(appointment)?'Delayed':'Booked'}</span></div>
+      <StudentWeather forecast={forecast} appointment={{...appointment,travel_zone:zone||null}}/>
       <form className="workspace-form" onSubmit={report}><h2>Report your availability</h2><p>Update the arrival window you can attend. Reporting does not move your booking.</p>
-        <label>Earliest arrival (IST)<input type="datetime-local" disabled={busy} required value={earliest} onChange={e=>{setEarliest(e.target.value);setDirty(true)}}/></label>
+        <ZoneSelect value={zone} disabled={busy} onChange={v=>{setZone(v);setDirty(true)}}/><label>Earliest arrival (IST)<input type="datetime-local" disabled={busy} required value={earliest} onChange={e=>{setEarliest(e.target.value);setDirty(true)}}/></label>
         <label>Latest arrival (IST)<input type="datetime-local" disabled={busy} required value={latest} onChange={e=>{setLatest(e.target.value);setDirty(true)}}/></label>
         <label className="checkbox"><input type="checkbox" disabled={busy} checked={allow} onChange={e=>{setAllow(e.target.checked);setDirty(true)}}/> Consider me for an exchange</label>
         <button className="button primary full" disabled={busy}>Save availability</button>
@@ -75,7 +81,7 @@ export function StudentPortal({ base, bookingToken, studentToken }: { base: stri
       {slots.length===0 ? <div className="notice warning">{busy?'Loading open slots…':error?'Availability could not be loaded.':'No appointments available right now.'}</div> :
       <form className="workspace-form" onSubmit={reserve}>
         <label>Your name<input required maxLength={80} value={name} onChange={e=>setName(e.target.value)}/></label>
-        <label>Student ID<input required maxLength={80} value={studentId} onChange={e=>setStudentId(e.target.value)}/></label><label>Available slot (IST)<select required value={slot} onChange={e=>setSlot(e.target.value)}>{slots.map(s=><option value={s.slot_id} key={s.slot_id}>{displayTime(s.starts_at)} · {s.resource_id} · {s.service_id} · {s.duration_minutes} min</option>)}</select></label>
+        <ZoneSelect value={zone} disabled={busy} onChange={setZone}/><label>Student ID<input required maxLength={80} value={studentId} onChange={e=>setStudentId(e.target.value)}/></label><label>Available slot (IST)<select required value={slot} onChange={e=>setSlot(e.target.value)}>{slots.map(s=><option value={s.slot_id} key={s.slot_id}>{displayTime(s.starts_at)} · {s.resource_id} · {s.service_id} · {s.duration_minutes} min</option>)}</select></label>
         <label className="checkbox"><input type="checkbox" checked={allow} onChange={e=>setAllow(e.target.checked)}/> Consider me for voluntary exchanges</label>
         <button className="button primary full" disabled={busy||!slot}>Book appointment</button>
       </form>}

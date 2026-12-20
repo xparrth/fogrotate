@@ -235,6 +235,7 @@ def public_booking(store: DynamoStore, event: dict, method: str, retries: int = 
         participant_id=participant,
         student_name=name.strip(),
         student_id=identity,
+        travel_zone=data.get("travel_zone"),
         slot=slot,
         earliest_start=slot.starts_at,
         latest_start=slot.starts_at,
@@ -275,7 +276,7 @@ def student_portal(store: DynamoStore, event: dict, method: str) -> tuple[int, d
             schedule.available_slots.append(appointment.slot)
             store.replace_schedule(schedule, record)
             return 200, {"cancelled": True}
-        if set(data) != {"earliest_start", "latest_start", "allow_exchange", "version"}:
+        if not {"earliest_start", "latest_start", "allow_exchange", "version"} <= set(data) or set(data) - {"earliest_start", "latest_start", "allow_exchange", "version", "travel_zone"}:
             raise DemoError(400, "INVALID_REPORT", "Provide your availability and exchange preference")
         if type(data["allow_exchange"]) is not bool:
             raise DemoError(400, "INVALID_REPORT", "Invalid exchange preference")

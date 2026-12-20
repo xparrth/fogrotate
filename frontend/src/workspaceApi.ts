@@ -10,6 +10,7 @@ export interface Booking {
   participant_id: string
   student_name: string | null
   student_id?: string | null
+  travel_zone?: import("./fogWeather").ZoneId | null
   slot: Slot
   earliest_start: string
   latest_start: string
@@ -101,7 +102,7 @@ export function sampleSchedule(count = 30, cycleLength = 10, openCount = 3): { a
     // each other participant can take their immediate predecessor's slot.
     const earliest = rowTime(inCycle ? (j === 0 ? cycleLength-1 : j-1) : j)
     const latest = rowTime(inCycle && j === 0 ? cycleLength-1 : j)
-    return { appointment_id: newId(), participant_id: newId(), student_name: `Sample student ${String(i+1).padStart(2,'0')}`, student_id: `SAMPLE-${i+1}`,
+    return { appointment_id: newId(), participant_id: newId(), student_name: `Sample student ${String(i+1).padStart(2,'0')}`, student_id: `SAMPLE-${i+1}`, travel_zone: (['north','north-east','west','central','south','noida','gurugram','ghaziabad'] as const)[i%8],
       slot: makeSlot(desk,j), earliest_start: earliest, latest_start: latest, allow_exchange: true, version: 0 }
   })
   const nextDesk = 2+Math.ceil((count-cycleLength)/10)

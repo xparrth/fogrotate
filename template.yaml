@@ -115,6 +115,14 @@ Resources:
             Method: GET
             PayloadFormatVersion: '2.0'
 
+        WeatherForecast:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/weather
+            Method: GET
+            PayloadFormatVersion: '2.0'
+
         Ready:
           Type: HttpApi
           Properties:

@@ -4,11 +4,12 @@ import { api, displayTime, isDelayed, ist, label, linkFor, localDateTime, newId,
 import type { Booking, ProposalRecord, Recommendation, Slot, WorkspaceData } from '../workspaceApi'
 import type { Appointment, ExchangeProposal } from '../types'
 import { CycleGraph } from './CycleGraph'
-import { fetchLiveVisibility } from '../engine'
+import { FogMonitor, ZoneSelect } from './FogMonitor'
+import type { ZoneId } from '../fogWeather'
 type Admin = { token: string; bookingToken: string }
-type Draft = { name: string; studentId: string; service: string; desk: string; booked: string; earliest: string; latest: string; duration: number; allow: boolean }
-const blank=():Draft=>({name:'',studentId:'',service:'verification',desk:'Desk 1',booked:tomorrowAt(),earliest:tomorrowAt(),latest:tomorrowAt(),duration:20,allow:true})
-const toDraft=(a:Booking):Draft=>({name:label(a),studentId:a.student_id??'',service:a.slot.service_id,desk:a.slot.resource_id,booked:localDateTime(a.slot.starts_at),earliest:localDateTime(a.earliest_start),latest:localDateTime(a.latest_start),duration:a.slot.duration_minutes,allow:a.allow_exchange})
+type Draft = { name: string; studentId: string; zone: ZoneId|''; service: string; desk: string; booked: string; earliest: string; latest: string; duration: number; allow: boolean }
+const blank=():Draft=>({name:'',studentId:'',zone:'',service:'verification',desk:'Desk 1',booked:tomorrowAt(),earliest:tomorrowAt(),latest:tomorrowAt(),duration:20,allow:true})
+const toDraft=(a:Booking):Draft=>({name:label(a),studentId:a.student_id??'',zone:a.travel_zone??'',service:a.slot.service_id,desk:a.slot.resource_id,booked:localDateTime(a.slot.starts_at),earliest:localDateTime(a.earliest_start),latest:localDateTime(a.latest_start),duration:a.slot.duration_minutes,allow:a.allow_exchange})
 export function Workspace({base}:{base:string}) {
   const [session,setSession]=useState<Admin|null>(()=>{try{return JSON.parse(sessionStorage.getItem('fogrotate-workspace:'+base)??'null')}catch{return null}})
   const [data,setData]=useState<WorkspaceData|null>(null)
@@ -26,8 +27,6 @@ export function Workspace({base}:{base:string}) {
   const [verified,setVerified]=useState(false)
   const [page,setPage]=useState(0)
   const [history,setHistory]=useState<ProposalRecord[]>([])
-  const [weather,setWeather]=useState<import('../types').WeatherInfo|null>(null)
-  useEffect(()=>{let active=true;const refresh=()=>fetchLiveVisibility().then(w=>{if(active)setWeather(w)});void refresh();const timer=setInterval(refresh,300000);return()=>{active=false;clearInterval(timer)}},[])
   const [historyOpen,setHistoryOpen]=useState(false)
   const [historyNext,setHistoryNext]=useState<number|null>(null)
   const [clock,setClock]=useState(Date.now)
@@ -99,7 +98,7 @@ export function Workspace({base}:{base:string}) {
       const slot:Slot=assigning??{slot_id:editing?.slot.slot_id??newId(),service_id:draft.service.trim(),resource_id:draft.desk.trim(),starts_at:ist(draft.booked),duration_minutes:draft.duration}
       if(!slot.service_id||!slot.resource_id)throw Error('Service and desk are required.')
       if(createOpen&&!editing){await save(data.schedule.appointments,[...data.schedule.available_slots,slot]);return}
-      const row:Booking={appointment_id:editing?.appointment_id??newId(),participant_id:editing?.participant_id??newId(),student_name:draft.name.trim(),student_id:draft.studentId.trim()||null,slot,earliest_start:ist(draft.earliest),latest_start:ist(draft.latest),allow_exchange:draft.allow,version:editing?.version??0}
+      const row:Booking={appointment_id:editing?.appointment_id??newId(),participant_id:editing?.participant_id??newId(),student_name:draft.name.trim(),student_id:draft.studentId.trim()||null,travel_zone:draft.zone||null,slot,earliest_start:ist(draft.earliest),latest_start:ist(draft.latest),allow_exchange:draft.allow,version:editing?.version??0}
       if(!row.student_name)throw Error('Student name is required.')
       await save([...data.schedule.appointments.filter(a=>a.appointment_id!==row.appointment_id),row],data.schedule.available_slots.filter(s=>s.slot_id!==assigning?.slot_id))
     })
@@ -178,7 +177,8 @@ export function Workspace({base}:{base:string}) {
   const active=!!proposal&&(proposal.status==='pending'||proposal.status==='approved')
   return <div className="app"><header className="topbar"><div className="topbar-inner"><div className="brand"><div className="brand-icon"><CloudFog size={25}/></div><div><strong>FogRotate</strong><span>Office scheduling</span></div></div><div className="header-actions"><span className="runtime"><Database size={16}/> AWS API</span><a className="button secondary" href={window.location.pathname}>Quick demo</a></div></div></header>
     <main>
-      <div className="page-title"><div><h1>Appointments</h1></div>{weather&&<div className="weather-card"><CloudFog size={25}/><div><span>{weather.city} · {weather.source==='simulated'?'Example weather':'Weather context'}</span><strong>{weather.temperatureC}°C · {weather.visibilityMeters} m visibility</strong></div></div>}</div>
+      <div className="page-title"><h1>Appointments</h1></div>
+      <FogMonitor base={base} appointments={data?.schedule.appointments}/>
       {error&&<div role="alert" className="notice error">{error}</div>}{message&&<div className="notice success">{message}</div>}{busy&&<div className="notice progress">{busy}…</div>}
       {!data ? <section className="panel"><h2>Create your schedule</h2><button className="button primary" disabled={!!busy} onClick={newWorkspace}>Create schedule</button>{session&&<button className="button secondary" disabled={!!busy} onClick={refresh}>Retry</button>}<button className="button secondary" onClick={()=>setRestoring(!restoring)}>Restore schedule</button>{restoring&&<><label>Private recovery key<textarea value={restoreKey} onChange={e=>setRestoreKey(e.target.value)}/></label><button className="button primary" disabled={!!busy} onClick={restore}>Restore</button></>}</section> :
       <>
@@ -191,7 +191,7 @@ export function Workspace({base}:{base:string}) {
         {!editing&&<div className="toolbar-actions"><button className={createOpen?'button secondary':'button primary'} onClick={()=>setCreateOpen(false)}>Book student</button><button className={createOpen?'button primary':'button secondary'} onClick={()=>{setCreateOpen(true);setAssigning(null);setDraft(blank())}}>Open slot</button></div>}
         <form className="workspace-form" onSubmit={submit}>
           {(!createOpen||editing)&&<label>Student name<input required maxLength={80} value={draft.name} onChange={e=>modify('name',e.target.value)}/></label>}
-          {(!createOpen||editing)&&<label>Student ID<input required maxLength={80} value={draft.studentId} onChange={e=>modify('studentId',e.target.value)}/></label>}<div className="form-columns"><label>Service<input disabled={!!assigning} required value={draft.service} onChange={e=>modify('service',e.target.value)}/></label><label>Desk / resource<input disabled={!!assigning} required value={draft.desk} onChange={e=>modify('desk',e.target.value)}/></label></div>
+          {(!createOpen||editing)&&<label>Student ID<input required maxLength={80} value={draft.studentId} onChange={e=>modify('studentId',e.target.value)}/></label>}{(!createOpen||editing)&&<ZoneSelect value={draft.zone} onChange={v=>modify("zone",v)}/>}<div className="form-columns"><label>Service<input disabled={!!assigning} required value={draft.service} onChange={e=>modify('service',e.target.value)}/></label><label>Desk / resource<input disabled={!!assigning} required value={draft.desk} onChange={e=>modify('desk',e.target.value)}/></label></div>
           <div className="form-columns"><label>Booked time<input disabled={!!assigning} required type="datetime-local" value={draft.booked} onChange={e=>{const v=e.target.value;setDraft(d=>({...d,booked:v,...(!editing?{earliest:v,latest:v}:{})}))}}/></label><label>Duration (min)<input disabled={!!assigning} required type="number" min="1" max="240" value={draft.duration} onChange={e=>modify('duration',Number(e.target.value))}/></label></div>
           {(!createOpen||editing)&&<><div className="form-columns"><label>Earliest available<input required type="datetime-local" value={draft.earliest} onChange={e=>modify('earliest',e.target.value)}/></label><label>Latest available<input required type="datetime-local" value={draft.latest} onChange={e=>modify('latest',e.target.value)}/></label></div><label className="checkbox"><input type="checkbox" checked={draft.allow} onChange={e=>modify('allow',e.target.checked)}/> Consider for exchange</label></>}
           <button className="button primary full" disabled={!!busy}>{editing?'Save changes':createOpen?'Publish open slot':'Add booking'}</button>

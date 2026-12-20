@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from backend.demo_api import handle_demo
 from backend.matching_engine import recommend_exchanges
 from backend.models import MAX_REQUEST_BYTES, Schedule
+from backend.weather import get_forecast
 
 MAX_BODY_BYTES = MAX_REQUEST_BYTES
 MAX_PROPOSALS = 20
@@ -110,6 +111,12 @@ def lambda_handler(event: dict, context) -> dict:
         status, body = handle_demo(event, method, path)
         return response(status, body)
 
+    if path == "/api/v1/weather" and method == "GET":
+        try:
+            return response(200, get_forecast())
+        except (OSError, ValueError, TypeError, AttributeError):
+            return error(503, "FORECAST_UNAVAILABLE", "Live weather forecast is unavailable. Try again shortly.")
+
     if path == "/api/v1/ready" and method == "GET":
         try:
             client = boto3.client("dynamodb", endpoint_url=os.getenv("FOGROTATE_DYNAMODB_ENDPOINT") or None)
@@ -131,7 +138,7 @@ def lambda_handler(event: dict, context) -> dict:
     if path == "/api/v1/recommendations" and method == "POST":
         return recommendations(event)
 
-    if path in ("/api/v1/health", "/api/v1/ready", "/api/v1/recommendations"):
+    if path in ("/api/v1/health", "/api/v1/ready", "/api/v1/recommendations", "/api/v1/weather"):
         return error(
             405,
             "METHOD_NOT_ALLOWED",
