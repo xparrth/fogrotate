@@ -6,7 +6,12 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
 
-from backend.matching_engine import ExchangeMove, ExchangeProposal, fingerprint, recommend_exchanges
+from backend.matching_engine import (
+    ExchangeMove,
+    ExchangeProposal,
+    fingerprint,
+    recommend_exchanges,
+)
 from backend.models import Appointment, Schedule, Slot, locked
 
 
