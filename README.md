@@ -291,3 +291,74 @@ The mock tests exercise request construction and throttling without paid calls.
 See [Google Routes API](https://developers.google.com/maps/documentation/routes/compute_route_directions),
 [AWS SAM Schedule](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-schedule.html)
 and [SNS subscription filters](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html).
+
+## Schedule-wide optimization and mobile access
+
+**Default 15-minute rescheduling cutoff.** The office can configure 5–120 minutes.
+The server closes changes, cancellation, assignment to open slots and exchange
+consent/commit at the earliest affected source or destination deadline. Publishing
+new slots must stay outside that window. The student portal shows the deadline in IST.
+The quick demo uses its fixed simulation clock independently of the office workspace.
+
+### Global recovery
+
+Choose **Optimize all bookings** in the office workspace. The Hungarian assignment
+algorithm evaluates compatible slots and existing open capacity across each service,
+resource and duration group in O(n²m) time (n eligible bookings, m eligible slots).
+It first minimizes unresolved disruptions, then prioritizes urgent disruptions,
+minimizes moves, avoids repeatedly moving the same students, and minimizes total
+time shift. The output is decomposed into independent cycles and chains ending at
+existing open slots. Every component still requires unanimous consent and a
+DynamoDB transaction. Re-run after each successful exchange or schedule revision.
+
+The assignment is exact for the stated grouped matching objective within the
+implemented group bounds (160 rows, 320 columns); shared student overlap constraints
+and declined proposals can reduce feasible recovery. The UI identifies such
+limited plans. The original bounded graph recommendations are also available.
+
+**Compare recovery strategies** runs a reproducible, non-writing simulation
+with configurable size, seed, disruption probability and open capacity. For
+60 synthetic bookings, seed 42, 25% disruption probability and 3 open slots:
+15 are disrupted; the two-way/open strategy recovers 10, the graph strategy 12,
+and global assignment 14. These are simulated outcomes assuming consent, not
+measured real-world outcomes. Runtime is measured on each run, not hardcoded.
+
+### Office workflows
+
+- Import bookings using the downloadable CSV template (explicit timezone required).
+  The server validates the complete batch and writes it only on a matching revision.
+- Publish consecutive slots, assign resources, specify a recovery priority and
+  maximum tolerated movement. Previous exchange counts persist in the database.
+- Students may join a service-specific waiting list with a date/time window and
+  receive a private status/booking link. Compatible public slots are reserved
+  for the oldest eligible outstanding request until it claims, withdraws or
+  expires; claiming a slot removes the request in the same conditional write.
+  The office sees active requests and retains control over manual scheduling
+  and recovery. Students must revisit the link; no personal push notification
+  is implied.
+- Existing search, booking URLs, revision checks and independent consent links remain.
+
+### Install the mobile web app
+
+The production frontend includes a PWA manifest, app icons and a service worker
+that only caches a generic offline notice. Private data and API responses are not
+cached. Start the SAM backend, then run:
+
+```bash
+cd frontend
+npm install
+npm run build
+npm run preview
+```
+
+Open the preview on localhost, or serve it over HTTPS with the configured AWS
+API. On Android Chrome choose **Install app** / **Add to Home screen**; on iOS
+Safari use Share → Add to Home Screen. Students can open booking, appointment and
+consent links on mobile, or paste a link using **Student portal** from the app
+home. A physical phone cannot reach the Mac's localhost: use a reachable HTTPS
+deployment and share links generated from that deployment.
+
+This is an installable responsive web app, not a native APK or iOS binary.
+Existing local and AWS SAM deployment paths remain; live cloud deployment,
+physical-device install and external SNS delivery need verification in an active
+AWS account and on the target phone.

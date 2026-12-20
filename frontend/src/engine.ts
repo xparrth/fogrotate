@@ -430,6 +430,7 @@ export async function fetchAwsProposal(baseUrl: string, token: string, proposalI
 
 export interface StudentReviewData {
   studentName: string
+  deadline?: string | null
   fromSlot: string
   targetSlot: string
   decision: 'pending' | 'approved' | 'rejected'
@@ -453,6 +454,7 @@ export async function getStudentReview(
     studentName: data.student_name ?? DEMO_PROFILES[data.participant_id]?.name ?? data.participant_id,
     fromSlot: new Date(data.from_start).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }),
     targetSlot: new Date(data.to_start).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }),
+    deadline: data.decision_deadline,
     decision: data.decision,
     status: data.proposal_status,
   }

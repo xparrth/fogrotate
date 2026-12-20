@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal, Self
 
 from pydantic import (
@@ -41,6 +41,9 @@ class Appointment(BaseModel):
     latest_start: AwareDatetime
 
     allow_exchange: bool = False
+    priority: int = Field(default=1, ge=1, le=3, strict=True)
+    move_count: int = Field(default=0, ge=0)
+    max_shift_minutes: int | None = Field(default=None, ge=1, le=1440, strict=True)
     version: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
@@ -65,6 +68,7 @@ class Appointment(BaseModel):
             and self.slot.resource_id.strip().casefold() == target.resource_id.strip().casefold()
             and self.slot.duration_minutes == target.duration_minutes
             and self.earliest_start <= target.starts_at <= self.latest_start
+            and (self.max_shift_minutes is None or abs((target.starts_at - self.slot.starts_at).total_seconds()) <= self.max_shift_minutes * 60)
         )
 
 
@@ -73,6 +77,7 @@ class Schedule(BaseModel):
 
     schedule_id: str
     appointments: list[Appointment]
+    cutoff_minutes: int = Field(default=15, ge=5, le=120, strict=True)
     available_slots: list[Slot] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -122,3 +127,7 @@ class Schedule(BaseModel):
                 raise ValueError("Slot end time is outside the supported range") from exc
 
         return self
+
+
+def locked(slot: Slot, now: datetime | None, cutoff_minutes: int) -> bool:
+    return now is not None and slot.starts_at <= now + timedelta(minutes=cutoff_minutes)

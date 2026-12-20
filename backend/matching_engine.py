@@ -4,7 +4,7 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
-from backend.models import Schedule
+from backend.models import Schedule, locked
 
 
 @dataclass(frozen=True)
@@ -149,7 +149,7 @@ def recommend_exchanges(
     full_schedule = schedule
     if now is not None:
         schedule = schedule.model_copy(update={
-            "appointments": [a for a in schedule.appointments if a.slot.starts_at > now],
+            "appointments": [a for a in schedule.appointments if not locked(a.slot, now, schedule.cutoff_minutes)],
         })
     appointments = {a.appointment_id: a for a in schedule.appointments}
     if not any(a.is_disrupted and a.allow_exchange for a in full_schedule.appointments):
@@ -164,9 +164,9 @@ def recommend_exchanges(
     candidates = [(cycle, None) for cycle in cycles]
     appointments = {a.appointment_id: a for a in full_schedule.appointments}
     for a in appointments.values():
-        if a.is_disrupted:
+        if a.is_disrupted and not locked(a.slot, now, schedule.cutoff_minutes):
             candidates.extend(((a.appointment_id,), slot) for slot in schedule.available_slots
-                              if (now is None or slot.starts_at > now) and a.can_accept(slot))
+                              if not locked(slot, now, schedule.cutoff_minutes) and a.can_accept(slot))
 
     for cycle, open_target in candidates:
         recovered = sum(

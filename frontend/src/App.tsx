@@ -34,8 +34,15 @@ export default function App() {
   const student = params.get('student')
   if (invitation) return <StudentReview invite={invitation} baseUrl={params.get('api') || initialUrl}/>
   if (booking || student) return <StudentPortal base={params.get('api') || initialUrl} bookingToken={booking ?? undefined} studentToken={student ?? undefined}/>
+  if (new URLSearchParams(window.location.search).has('student-portal')) return <StudentEntry/>
   if (new URLSearchParams(window.location.search).has('workspace')) return <Workspace base={new URLSearchParams(window.location.search).get('api') || initialUrl || '/'}/>
   return <Dashboard/>
+}
+
+function StudentEntry() {
+  const [link,setLink]=useState('')
+  const [error,setError]=useState('')
+  return <div className="student-page"><div className="student-review-card"><div className="brand"><div className="brand-icon"><CloudFog size={25}/></div><div><strong>FogRotate</strong><span>Student portal</span></div></div><h1>Open your appointment</h1><p>Paste the private appointment, booking or exchange link given to you by the office.</p>{error&&<div role="alert" className="notice error">{error}</div>}<form className="workspace-form" onSubmit={e=>{e.preventDefault();try{const url=new URL(link);const fields=new URLSearchParams(url.hash.slice(1));if(url.origin!==location.origin||!['student','booking','review'].some(key=>fields.has(key)))throw Error();location.assign(url.href)}catch{setError('Use a valid FogRotate link from this installation.')}}}><label>Appointment link<input type="url" required value={link} onChange={e=>setLink(e.target.value)} autoComplete="off"/></label><button className="button primary">Open link</button></form><a href="/" className="button secondary">Back to home</a></div></div>
 }
 
 function Dashboard() {
@@ -234,7 +241,7 @@ function Dashboard() {
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand"><div className="brand-icon"><CloudFog size={25} strokeWidth={2}/></div><div><strong>FogRotate</strong><span>Campus scheduling</span></div></div>
-          <div className="header-actions"><a className="button primary" href={`?workspace=1&${new URLSearchParams({api:apiUrl.trim()||'/'})}`}>Manage appointments</a>
+          <div className="header-actions"><a className="button secondary" href="?student-portal=1">Student portal</a><a className="button primary" href={`?workspace=1&${new URLSearchParams({api:apiUrl.trim()||'/'})}`}>Manage appointments</a>
             <button className="runtime" onClick={() => setSettings(!settings)} aria-expanded={settings} disabled={!!busy}><Database size={15}/><span>{awsMode ? apiUrl.trim() === '/' ? 'AWS SAM Local' : 'AWS API' : 'Browser simulator'}</span><ChevronDown size={14}/></button>
             <button className="button ghost" onClick={clear} disabled={!!busy}><RotateCcw size={16}/> Reset demo</button>
           </div>

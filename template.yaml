@@ -238,11 +238,43 @@ Resources:
             Method: POST
             PayloadFormatVersion: '2.0'
 
+        SavePolicy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/policy
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+        ReadOptimizer:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/optimize
+            Method: GET
+            PayloadFormatVersion: '2.0'
+
+        RunSimulator:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/simulate
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
         CreateStudentLink:
           Type: HttpApi
           Properties:
             ApiId: !Ref FogRotateApi
             Path: /api/v1/demo/student-link
+            Method: POST
+            PayloadFormatVersion: '2.0'
+
+        Waitlist:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogRotateApi
+            Path: /api/v1/demo/waitlist
             Method: POST
             PayloadFormatVersion: '2.0'
 

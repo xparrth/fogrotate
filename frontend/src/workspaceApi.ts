@@ -18,9 +18,13 @@ export interface Booking {
   earliest_start: string
   latest_start: string
   allow_exchange: boolean
+  priority?: number
+  move_count?: number
+  max_shift_minutes?: number | null
   version: number
 }
 export interface Schedule {
+  cutoff_minutes?: number
   schedule_id: string
   appointments: Booking[]
   available_slots: Slot[]
@@ -39,6 +43,7 @@ export interface Recommendation {
   moves: Move[]
   recovered_count: number
 }
+export interface WaitlistEntry { request_id:string; student_name:string; student_id:string; service:string; earliest:string; latest:string; created_at:string }
 export interface WorkspaceData {
   mode: string
   schedule: Schedule
@@ -46,6 +51,7 @@ export interface WorkspaceData {
   disrupted_count: number
   recommendations: Recommendation[]
   proposal_count: number
+  waitlist?: WaitlistEntry[]
   booking_history?: {appointment_id:string;student_name:string;starts_at:string;status:string;at:string}[]
   recommendations_offset?: number
   recommendations_next?: number | null

@@ -6,7 +6,7 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 from backend.matching_engine import fingerprint, recommend_exchanges
-from backend.models import MAX_RECORD_BYTES, Schedule
+from backend.models import MAX_RECORD_BYTES, Schedule, locked
 
 
 class ConflictError(Exception):
@@ -135,8 +135,22 @@ class DynamoStore:
         schedule = Schedule.model_validate(schedule.model_dump())
         previous = Schedule.model_validate_json(record["document"])
         old = {a.appointment_id: a for a in previous.appointments}
+        now = datetime.now(UTC)
+        new = {a.appointment_id: a for a in schedule.appointments}
+        for prior in previous.appointments:
+            current = new.get(prior.appointment_id)
+            if locked(prior.slot, now, previous.cutoff_minutes) and (
+                current is None or current.model_dump(exclude={"version", "move_count"}) != prior.model_dump(exclude={"version", "move_count"})
+            ):
+                raise ConflictError(f"Booking locked within {previous.cutoff_minutes} minutes of its start")
+        for prior in previous.available_slots:
+            if locked(prior, now, previous.cutoff_minutes) and prior not in schedule.available_slots:
+                raise ConflictError("Open slot is locked")
         for appointment in schedule.appointments:
             prior = old.get(appointment.appointment_id)
+            appointment.move_count = prior.move_count if prior else 0
+            if (not prior or appointment.slot != prior.slot) and locked(appointment.slot, now, previous.cutoff_minutes):
+                raise ConflictError("Destination slot is locked")
             equal = prior and prior.model_dump(exclude={"version"}) == appointment.model_dump(exclude={"version"})
             appointment.version = prior.version if equal else revision + 1
         live = {a.participant_id for a in schedule.appointments}
@@ -212,7 +226,10 @@ class DynamoStore:
             None,
         )
 
-        if proposal is None:
+        if proposal is None and mode == "workspace":
+            from backend.optimizer import optimize
+            proposal = next((p for p in optimize(schedule, datetime.now(UTC))[0] if p.proposal_id == proposal_id), None)
+        if proposal is None or proposal_id in self.rejected_proposals(schedule_id, revision):
             raise ConflictError("Proposal is no longer valid")
 
         item = {
@@ -268,8 +285,7 @@ class DynamoStore:
         target_ids = {m["to_slot_id"] for m in moves}
         if len(source_ids) != len(moves) or len(target_ids) != len(moves):
             raise ConflictError("Invalid exchange")
-        is_open_move = len(moves) == 1 and next(iter(target_ids)) in open_slots
-        if not is_open_move and source_ids != target_ids:
+        if not moves or not (target_ids - source_ids) <= set(open_slots):
             raise ConflictError("Exchange does not conserve slots")
         replacements = {}
         for move in moves:
@@ -283,17 +299,17 @@ class DynamoStore:
                     or (move.get("target_fingerprint") and fingerprint(target) != move["target_fingerprint"])
                     or not appointment.can_accept(target)):
                 raise ConflictError("A participating booking changed; generate a new proposal")
-            if now is not None and (target.starts_at <= now or (not is_open_move and appointment.slot.starts_at <= now)):
-                raise ConflictError("An appointment has already started")
+            if locked(target, now, schedule.cutoff_minutes) or locked(appointment.slot, now, schedule.cutoff_minutes):
+                raise ConflictError(f"Exchange deadline passed ({schedule.cutoff_minutes}-minute cutoff)")
             replacements[appointment.appointment_id] = target
         updated = schedule.model_copy(deep=True)
         for appointment in updated.appointments:
             if appointment.appointment_id in replacements:
                 appointment.slot = replacements[appointment.appointment_id]
                 appointment.version += 1
-        if is_open_move:
-            updated.available_slots = [s for s in updated.available_slots if s.slot_id not in target_ids]
-            updated.available_slots.append(slots[next(iter(source_ids))])
+                appointment.move_count += 1
+        updated.available_slots = [s for s in updated.available_slots if s.slot_id not in target_ids]
+        updated.available_slots.extend(slots[s] for s in sorted(source_ids - target_ids))
         return Schedule.model_validate(updated.model_dump())
 
     def history(self, schedule_id: str) -> list[dict]:

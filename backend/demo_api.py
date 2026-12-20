@@ -21,7 +21,7 @@ from backend.database import (
     RecordNotFoundError,
 )
 from backend.matching_engine import recommend_exchanges
-from backend.models import MAX_REQUEST_BYTES, Appointment, Schedule
+from backend.models import MAX_REQUEST_BYTES, Appointment, Schedule, locked
 from backend.travel import EstimateThrottled, EstimateUnavailable, get_estimate
 
 logger = logging.getLogger(__name__)
@@ -130,6 +130,7 @@ def session_view(store: DynamoStore, schedule_id: str, offset: int = 0) -> dict:
         "schedule": schedule.model_dump(mode="json"),
         "revision": revision,
         "booking_history": record.get("booking_history", []),
+        "waitlist": [{k:v for k,v in q.items() if k!="secret_hash"} for q in active_queue(record)],
         "disrupted_count": sum(
             appointment.is_disrupted
             for appointment in schedule.appointments
@@ -202,21 +203,79 @@ def capability(event: dict) -> tuple[str, str]:
     return match[1], hashlib.sha256(match[2].encode()).hexdigest()
 
 
+def active_queue(record):
+    now = datetime.now(UTC)
+    return [q for q in record.get("waitlist", []) if datetime.fromisoformat(q["latest"]) > now]
+
+
+def queue_for_slot(queue, slot):
+    return next((q for q in queue if q["service"].casefold() == slot.service_id.strip().casefold()
+                 and datetime.fromisoformat(q["earliest"]) <= slot.starts_at <= datetime.fromisoformat(q["latest"])), None)
+
+
+def waitlist_action(store, event, method):
+    if method != "POST":
+        raise DemoError(405, "METHOD_NOT_ALLOWED", "Unsupported method")
+    schedule_id, digest = capability(event)
+    record, schedule = workspace_record(store, schedule_id)
+    data = parse_body(event)
+    queue = active_queue(record)
+    if data == {"withdraw": True}:
+        entry = next((q for q in queue if hmac.compare_digest(q["secret_hash"], digest)), None)
+        if not entry:
+            raise DemoError(401, "INVALID_LINK", "Invalid waiting list link")
+        queue.remove(entry)
+        result = {"withdrawn": True}
+    else:
+        if not hmac.compare_digest(record.get("booking_hash") or "", digest):
+            raise DemoError(401, "INVALID_LINK", "Invalid booking link")
+        if set(data) != {"student_name", "student_id", "service", "earliest", "latest"}:
+            raise ValueError("Invalid waiting list request")
+        for k in ("student_name","student_id","service"):
+            if not isinstance(data[k],str) or not 1 <= len(data[k].strip()) <= 80:
+                raise ValueError("Invalid waiting list identity")
+            data[k] = data[k].strip()
+        if any(not isinstance(data[k], str) for k in ("earliest", "latest")):
+            raise ValueError("Invalid waiting window")
+        start, end = (datetime.fromisoformat(data[k]) for k in ("earliest","latest"))
+        now = datetime.now(UTC)
+        if start.tzinfo is None or end.tzinfo is None or not now <= start <= end <= now + timedelta(days=30):
+            raise ValueError("Waiting window must be within the next 30 days")
+        if len(queue) >= 100:
+            raise ConflictError("Waiting list is full")
+        if any(q["student_id"].casefold()==data["student_id"].casefold() and q["service"].casefold()==data["service"].casefold() for q in queue):
+            raise ConflictError("This student already has a request for this service")
+        if any((a.student_id or "").casefold()==data["student_id"].casefold() and a.slot.service_id.casefold()==data["service"].casefold() and a.slot.starts_at>now for a in schedule.appointments):
+            raise ConflictError("This student already has a booking for this service")
+        secret = secrets.token_urlsafe(32)
+        queue.append({**data, "request_id": secrets.token_hex(12), "secret_hash": hashlib.sha256(secret.encode()).hexdigest(), "created_at": now.isoformat()})
+        result = {"waitlist_token": f"{schedule_id}.{secret}"}
+    revision = int(record["revision"])
+    store.conditional_put({**record, "waitlist": queue, "revision": revision+1}, ConditionExpression="#rev = :expected",
+                          ExpressionAttributeNames={"#rev":"revision"}, ExpressionAttributeValues={":expected":{"N":str(revision)}})
+    return 200, result
+
+
 def public_booking(store: DynamoStore, event: dict, method: str, retries: int = 2) -> tuple[int, dict]:
     schedule_id, digest = capability(event)
     record, schedule = workspace_record(store, schedule_id)
-    if not hmac.compare_digest(record.get("booking_hash") or "", digest):
-        raise DemoError(401, "INVALID_LINK", "Invalid booking link")
-    slots = sorted((slot for slot in schedule.available_slots if slot.starts_at > datetime.now(UTC)),
+    queue = active_queue(record)
+    waiting = next((q for q in queue if hmac.compare_digest(q["secret_hash"], digest)), None)
+    if not waiting and not hmac.compare_digest(record.get("booking_hash") or "", digest):
+        raise DemoError(401, "INVALID_LINK", "Invalid or expired booking link")
+    # Reserve compatible slots for the oldest eligible outstanding request.
+    slots = sorted((slot for slot in schedule.available_slots if not locked(slot, datetime.now(UTC), schedule.cutoff_minutes) and queue_for_slot(queue, slot) == waiting),
                    key=lambda slot: (slot.starts_at, slot.resource_id))
     if method == "GET":
-        return 200, {"available_slots": [slot.model_dump(mode="json") for slot in slots]}
+        return 200, {"available_slots": [slot.model_dump(mode="json") for slot in slots], "cutoff_minutes": schedule.cutoff_minutes, "waiting": {k:v for k,v in waiting.items() if k!="secret_hash"} if waiting else None}
     if method != "POST":
         raise DemoError(405, "METHOD_NOT_ALLOWED", "Unsupported method")
     data = parse_body(event)
     name = data.get("student_name")
     allow = data.get("allow_exchange", False)
     student_id = data.get("student_id")
+    if waiting:
+        name, student_id = waiting["student_name"], waiting["student_id"]
     if student_id is not None and (not isinstance(student_id, str) or not 1 <= len(student_id.strip()) <= 80):
         raise DemoError(400, "INVALID_BOOKING", "Enter a valid student ID")
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or type(allow) is not bool:
@@ -250,6 +309,8 @@ def public_booking(store: DynamoStore, event: dict, method: str, retries: int = 
     hashes = dict(record.get("student_hashes", {}))
     hashes[participant] = hashlib.sha256(secret.encode()).hexdigest()
     try:
+        if waiting:
+            record = {**record, "waitlist": [q for q in queue if q != waiting]}
         saved = store.replace_schedule(schedule, record, hashes)
     except ConflictError:
         if retries and int(store.schedule_record(schedule_id)["revision"]) != int(record["revision"]):
@@ -271,6 +332,8 @@ def student_portal(store: DynamoStore, event: dict, method: str) -> tuple[int, d
     appointment = next(a for a in schedule.appointments if a.participant_id == participant)
     if method == "POST":
         data = parse_body(event)
+        if locked(appointment.slot, datetime.now(UTC), schedule.cutoff_minutes):
+            raise ConflictError(f"Booking locked within {schedule.cutoff_minutes} minutes of its start")
         if data.get("cancel") is True:
             if type(data.get("version")) is not int or data["version"] != appointment.version:
                 raise ConflictError("Appointment changed; reload before cancelling")
@@ -295,7 +358,7 @@ def student_portal(store: DynamoStore, event: dict, method: str) -> tuple[int, d
         appointment = next(a for a in saved.appointments if a.participant_id == participant)
     elif method != "GET":
         raise DemoError(405, "METHOD_NOT_ALLOWED", "Unsupported method")
-    return 200, {"appointment": appointment.model_dump(mode="json")}
+    return 200, {"appointment": appointment.model_dump(mode="json"), "cutoff_minutes": schedule.cutoff_minutes, "update_deadline": (appointment.slot.starts_at - timedelta(minutes=schedule.cutoff_minutes)).isoformat()}
 
 
 def student_review(store: DynamoStore, event: dict, method: str) -> tuple[int, dict]:
@@ -333,6 +396,9 @@ def student_review(store: DynamoStore, event: dict, method: str) -> tuple[int, d
         "to_start": move["to_start"],
         "decision": record["decisions"][participant],
         "proposal_status": proposal_view(record, store, schedule_id)["status"],
+        "decision_deadline": (min(datetime.fromisoformat(m[k]) for m in json.loads(record["proposal_json"])["moves"]
+                                  for k in ("from_start", "to_start")) - timedelta(minutes=schedule.cutoff_minutes)).isoformat()
+                             if store.schedule_record(schedule_id).get("mode") == "workspace" else None,
     }
 
 
@@ -361,6 +427,8 @@ def handle_demo(event: dict, method: str, path: str):
 
         if path == "/api/v1/demo/review":
             return student_review(store, event, method)
+        if path == "/api/v1/demo/waitlist":
+            return waitlist_action(store, event, method)
         if path == "/api/v1/demo/booking":
             return public_booking(store, event, method)
         if path == "/api/v1/demo/student-travel":
@@ -404,6 +472,33 @@ def handle_demo(event: dict, method: str, path: str):
             return 200, {"proposals": [proposal_view(p, store, schedule_id) for p in records[offset:offset+50]],
                          "next_offset": offset+50 if offset+50 < len(records) else None}
 
+        if method == "POST" and path == "/api/v1/demo/policy":
+            data = parse_body(event)
+            record, schedule = workspace_record(store, schedule_id)
+            if set(data) != {"revision", "cutoff_minutes"} or type(data["revision"]) is not int or data["revision"] != int(record["revision"]):
+                raise ConflictError("Refresh the schedule before changing policy")
+            schedule = Schedule.model_validate({**schedule.model_dump(), "cutoff_minutes": data["cutoff_minutes"]})
+            store.replace_schedule(schedule, record)
+            return 200, session_view(store, schedule_id)
+
+        if method == "GET" and path == "/api/v1/demo/optimize":
+            from backend.optimizer import optimize
+            record, schedule = workspace_record(store, schedule_id)
+            proposals, exact = optimize(schedule, datetime.now(UTC))
+            revision = int(record["revision"])
+            rejected = store.rejected_proposals(schedule_id, revision)
+            filtered = [p for p in proposals if p.proposal_id not in rejected]
+            return 200, {"revision": revision, "exact": exact and len(filtered) == len(proposals),
+                         "proposals": [asdict(p) for p in filtered],
+                         "recovered": sum(p.recovered_count for p in filtered),
+                         "moves": sum(len(p.moves) for p in filtered),
+                         "shift_minutes": sum(p.total_shift_seconds for p in filtered) / 60}
+
+        if method == "POST" and path == "/api/v1/demo/simulate":
+            from backend.optimizer import simulate
+            workspace_record(store, schedule_id)
+            return 200, simulate(parse_body(event))
+
         if method == "POST" and path == "/api/v1/demo/schedule":
             data = parse_body(event)
             record, previous = workspace_record(store, schedule_id)
@@ -417,13 +512,14 @@ def handle_demo(event: dict, method: str, path: str):
                 "schedule_id": schedule_id,
                 "appointments": data["appointments"],
                 "available_slots": data["available_slots"],
+                "cutoff_minutes": previous.cutoff_minutes,
             })
             if any(not a.student_name or not a.student_name.strip() for a in schedule.appointments):
                 raise DemoError(400, "INVALID_SCHEDULE", "Every booking needs a student name")
             existing = {s.slot_id: s for s in previous.available_slots + [a.slot for a in previous.appointments]}
             for current in schedule.available_slots + [a.slot for a in schedule.appointments]:
-                if current.starts_at <= datetime.now(UTC) and existing.get(current.slot_id) != current:
-                    raise DemoError(422, "PAST_SLOT", "New or changed appointments must be in the future")
+                if locked(current, datetime.now(UTC), previous.cutoff_minutes) and existing.get(current.slot_id) != current:
+                    raise DemoError(422, "PAST_SLOT", "New or changed slots must be outside the rescheduling cutoff")
             store.replace_schedule(schedule, record)
             return 200, session_view(store, schedule_id)
 
